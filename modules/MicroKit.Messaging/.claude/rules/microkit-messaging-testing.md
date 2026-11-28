@@ -319,12 +319,12 @@ obligation throws `ConformanceException`, a missing capability returns `NotAppli
 | Suite | Run by | Variants |
 |---|---|---|
 | `MessageStoreConformance` (46: claim, fenced settlement, guard, operator's exit, retention, disposal, commit signal, partitioned instances) | `IntegrationTests.Conformance/StoreConformanceTests` — the EF Core store through its public API only | PostgreSQL: default, `UseRelationalNulls`, `EnableRetryOnFailure`, `NoTracking`. SQLite (WAL, unpooled), which declares `ConcurrentWriteTransactions` missing |
-| `MessageTransportConformance` (11: nothing settled while the receiver is outstanding, each disposition's settlement, at most once, a stop leaves the message held, `SendAsync` returns once the broker holds it) | `IntegrationTests/Transport/TransportConformanceTests` — the in-memory transport, which is internal | `in-memory`, which declares `FaultAfterSettlement` missing; its loop does not call `IEnvelopeReceiver`, so the fixture bridges the suite's receiver through a handler (#222, #134) |
+| `MessageTransportConformance` (11: nothing settled while the receiver is outstanding, each disposition's settlement, a pause not a delivery attempt, at most once, a stop leaves the message held, `SendAsync` returns once the broker holds it) | `IntegrationTests/Transport/TransportConformanceTests` — the in-memory transport, which is internal | `in-memory`, which declares `FaultAfterSettlement` missing; its loop does not call `IEnvelopeReceiver`, so the fixture bridges the suite's receiver through a handler (#222, #134) |
 
 - **A double fails the scenarios of its obligation**, five runs in five, each naming the obligation:
   `FaultyStoreTests` (six decorators over the EF store's keyed services: exclusions ignored, a claim with
   no lease, a settlement ignoring the token, a park that takes claimed rows, async-only disposal, the
-  commit signalled at enlistment) and `FaultyTransportTests` (five faults of the in-memory fixture). Each
+  commit signalled at enlistment) and `FaultyTransportTests` (six faults of the in-memory fixture). Each
   file also reports the other scenarios a double fails, and has a control: the undecorated provider
   passes every applicable scenario the doubles fail.
 - **A scenario races with a gate** that opens once every racer has arrived; a provider exception during a

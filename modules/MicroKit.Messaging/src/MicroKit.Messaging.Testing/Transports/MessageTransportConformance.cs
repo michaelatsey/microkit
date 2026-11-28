@@ -9,7 +9,7 @@ namespace MicroKit.Messaging.Testing;
 /// <remarks>
 /// <para>
 /// The scenarios: nothing settled while the receiver is outstanding; each <see cref="ReceiveDisposition"/> mapped to
-/// its broker operation; a delivery settled at most once, even when a step after the settlement throws; a delivery
+/// its broker operation, a pause never counted as a delivery attempt; a delivery settled at most once, even when a step after the settlement throws; a delivery
 /// interrupted by a host stop held for the next host, even when the logging throws — every category but the generic
 /// host's own (<c>Microsoft.Extensions.Hosting*</c>, <c>Microsoft.Hosting.Lifetime</c>), whose <c>StopAsync</c> is the
 /// stop the scenario drives; a send that returns only once

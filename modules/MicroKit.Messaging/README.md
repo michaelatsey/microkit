@@ -1037,7 +1037,7 @@ no test framework, no assertion library and no EF Core.
 | Suite | A provider implements | It proves |
 |---|---|---|
 | `MessageStoreConformance` (46 scenarios) | `IMessageStoreFixture`: a clean host per scenario, its store registered the way an application does, never started | The claim — atomic under concurrency, bounded, in dispatch order, its lease, its endpoint, tenant, consumer and pair filters, never leaving out a row with no tenant; fenced settlement; the inbox guard; the operator's exit, the dead-letter list oldest first; retention; disposal; the commit signal; partitioned instances |
-| `MessageTransportConformance` (11 scenarios) | `IMessageTransportFixture`: a host whose consume loop for one endpoint calls the suite's `IEnvelopeReceiver`, with the suite's logging provider and clock, and the broker side of each message — delivered, acknowledged, requeued, dead-lettered, still held — read from the broker | Nothing settled while the receiver is outstanding; each `ReceiveDisposition` mapped to its broker operation; a delivery settled at most once, even when a step after the settlement throws; a delivery interrupted by a host stop held for the next host; `SendAsync` returning only once the broker holds the message; a message sent before the loop starts delivered once it does |
+| `MessageTransportConformance` (11 scenarios) | `IMessageTransportFixture`: a host whose consume loop for one endpoint calls the suite's `IEnvelopeReceiver`, with the suite's logging provider and clock, and the broker side of each message — delivered, acknowledged, requeued, dead-lettered, still held — read from the broker | Nothing settled while the receiver is outstanding; each `ReceiveDisposition` mapped to its broker operation, and a pause never counted as a delivery attempt; a delivery settled at most once, even when a step after the settlement throws; a delivery interrupted by a host stop held for the next host; `SendAsync` returning only once the broker holds the message; a message sent before the loop starts delivered once it does |
 
 A broken obligation throws `ConformanceException`, naming the scenario, the obligation, what was
 expected and what was observed. The suites move time only on the `FakeTimeProvider` they hand the
@@ -1110,6 +1110,12 @@ is a provider that fails the suite. The capabilities: `StoreCapabilities.Partiti
 
 ### What a transport fixture must know
 
+- **Declare the endpoint's delivery budget** (`IMessageTransportTestHost.DeliveryBudget`): the failed
+  attempts before the transport dead-letters a message. `Consume_PauseAndRedeliver_PausesThenRedelivers`
+  pauses one time more than it, then acknowledges, and fails a transport that counts a pause as an
+  attempt: such a transport dead-letters every message a dependency outage outlasts its budget for.
+  Declare the budget the endpoint really runs with, between 1 and 1000: the scenario is only as strong
+  as that value.
 - **One delivery in flight.** Configure the consumed endpoint with prefetch 1 and one consumer for the
   run: `Consume_NothingIsSettledWhileTheReceiverIsOutstanding` queues two messages before the loop
   starts and fails a loop that takes the second while the receiver holds the first.
@@ -1138,7 +1144,7 @@ is a provider that fails the suite. The capabilities: `StoreCapabilities.Partiti
   `IEnvelopeReceiver`'s mapping through a real loop; the first broker transport (#134) is the first run
   through a real receiver, with the broker side read from the broker. Why the worker cannot move onto
   the receiver without a behaviour change is #222.
-- **Every obligation the doubles cover fails on its double**, five runs in five: six faulty stores, five
+- **Every obligation the doubles cover fails on its double**, five runs in five: six faulty stores, six
   faulty transports, each failing the scenarios that name its obligation.
 
 ---

@@ -18,6 +18,9 @@ public enum InMemoryTransportFault
     /// <summary>Settles twice: a delivery answered DeadLetter is also requeued.</summary>
     SettlesTwice,
 
+    /// <summary>Handles PauseAndRedeliver as Redeliver: each pause counts a delivery attempt against the budget.</summary>
+    PausesAsRedeliveries,
+
     /// <summary>
     /// Settles again when the step after a settlement throws: armed by <c>FailAfterNextSettlementAsync</c>, a
     /// delivery answered DeadLetter is dead-lettered, the step after it throws, and the fault's handling requeues it.
@@ -200,6 +203,9 @@ internal sealed class BridgeState(IEnvelopeReceiver receiver, InMemoryBroker bro
                 }
 
                 throw new PermanentMessageException(answer.Reason ?? "the receiver answered DeadLetter");
+            case ReceiveDisposition.PauseAndRedeliver when fault is InMemoryTransportFault.PausesAsRedeliveries:
+                // The double: a pause handled as a redelivery, so each one counts against the delivery budget.
+                throw new RedeliveryRequestedException(answer.Reason ?? "the receiver answered PauseAndRedeliver");
             case ReceiveDisposition.PauseAndRedeliver:
                 throw new InboxDependencyUnavailableException(answer.Reason ?? "the receiver answered PauseAndRedeliver");
             case ReceiveDisposition.Unsettled:
@@ -282,6 +288,8 @@ internal sealed class InMemoryTransportHost(IHost host, BridgeState state, IMess
     private bool _consuming;
 
     public IMessageTransport Transport => transport;
+
+    public int DeliveryBudget => state.Broker.MaxDeliveryAttempts;
 
     public async ValueTask StartConsumingAsync(CancellationToken ct = default)
     {

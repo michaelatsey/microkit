@@ -181,16 +181,25 @@ internal sealed class TransportRun : IAsyncDisposable
     /// </summary>
     public async Task DeliveredAsync(string messageId, int deliveries, string what, Action? between = null, CancellationToken ct = default)
     {
+        // The deadline runs per delivery: it restarts on each new one, so a scenario waiting for many deliveries
+        // — one per pause — gives each the same bound.
         var started = Stopwatch.GetTimestamp();
-        while (Receiver.EntriesOf(messageId) < deliveries)
+        var seen = Receiver.EntriesOf(messageId);
+        while (seen < deliveries)
         {
             if (Stopwatch.GetElapsedTime(started) > Deadline)
             {
-                throw Fail(what, $"{Receiver.EntriesOf(messageId)} delivery(ies) within {Deadline.TotalSeconds:F0} s");
+                throw Fail(what, $"{seen} delivery(ies), none more within {Deadline.TotalSeconds:F0} s");
             }
 
             between?.Invoke();
             await Task.Delay(20, ct).ConfigureAwait(false);
+            var now = Receiver.EntriesOf(messageId);
+            if (now > seen)
+            {
+                seen = now;
+                started = Stopwatch.GetTimestamp();
+            }
         }
     }
 

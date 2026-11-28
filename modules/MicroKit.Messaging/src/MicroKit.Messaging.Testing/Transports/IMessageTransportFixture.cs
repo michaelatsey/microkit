@@ -71,6 +71,18 @@ public interface IMessageTransportTestHost : IAsyncDisposable
     ValueTask<BrokerObservation> ObserveAsync(string messageId, CancellationToken ct = default);
 
     /// <summary>
+    /// The endpoint's delivery budget: how many failed delivery attempts — a <see cref="ReceiveDisposition.Redeliver"/>
+    /// each — the transport makes before it dead-letters a message, between 1 and 1000. A scenario pauses one time
+    /// more than this, to prove a pause is not a delivery attempt.
+    /// </summary>
+    /// <remarks>
+    /// The scenario is only as strong as this value: declare the budget the endpoint really runs with. One below it
+    /// lets a transport that counts pauses finish its pauses before its limit. A transport with no limit on
+    /// redeliveries declares any value in the range: it never dead-letters for attempts, and passes.
+    /// </remarks>
+    int DeliveryBudget { get; }
+
+    /// <summary>
     /// Makes the step that follows the next settlement of <paramref name="messageId"/> throw — the provider's
     /// own post-settlement step, a log or an acknowledgement callback (<see cref="TransportCapabilities.FaultAfterSettlement"/>).
     /// </summary>

@@ -2452,8 +2452,8 @@ against".
 1. **The contract is owned here, as scenarios.** `MicroKit.Messaging.Testing` ships two suites,
    `MessageStoreConformance` (46 scenarios: the claim, fenced settlement, the inbox guard, the operator's
    exit, retention, disposal, the commit signal, partitioned instances) and `MessageTransportConformance`
-   (11: nothing settled while the receiver is outstanding, each `ReceiveDisposition`'s settlement, at
-   most once, a stop leaving the message held, `SendAsync` returning once the broker holds it). Each
+   (11: nothing settled while the receiver is outstanding, each `ReceiveDisposition`'s settlement, a
+   pause not a delivery attempt, at most once, a stop leaving the message held, `SendAsync` returning once the broker holds it). Each
    scenario has a name that carries its obligation and an obligation stated as a sentence; a broken one
    throws `ConformanceException` naming the scenario, the obligation, what was expected and what was
    observed. A provider's test project runs them; #134 runs the transport suite on its broker.
@@ -2466,8 +2466,8 @@ against".
    is empty and registered the way an application registers it, never started: the suite drives the SPI
    in one scope per operation, as the engine does, and seeds rows through the SPI only.
    `IMessageTransportFixture` builds a host whose consume loop for one endpoint, run with one delivery in
-   flight, calls the suite's `IEnvelopeReceiver`, and reports the broker side of each message from the
-   broker. The suite hands the fixture its clock (`FakeTimeProvider`) and, for a transport, its logging
+   flight, calls the suite's `IEnvelopeReceiver`, reports the broker side of each message from the
+   broker, and declares the endpoint's delivery budget. The suite hands the fixture its clock (`FakeTimeProvider`) and, for a transport, its logging
    provider; it moves time only on that clock and polls conditions against a monotonic deadline, never a fixed
    sleep in place of a condition.
 4. **Variants and capabilities.** A fixture declares its variants — the configurations the same provider
@@ -2476,7 +2476,7 @@ against".
    `NotApplicable`, never a pass; an adapter reports those apart, pinned by name. A variant the fixture
    does not declare is refused.
 5. **Every double fails its scenarios.** In this module, faulty doubles — six stores decorating the EF
-   store's keyed services, five faults of the in-memory transport's fixture — each fail the scenarios
+   store's keyed services, six faults of the in-memory transport's fixture — each fail the scenarios
    naming their obligation, five runs in five, and the undecorated provider passes every applicable
    scenario the doubles fail. A race opens its gate once every racer has arrived, and a provider exception raised
    during it is the obligation's failure, with the provider's exception inside.

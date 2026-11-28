@@ -77,6 +77,7 @@ public sealed class FaultyTransportTests(ITestOutputHelper output)
     [
         InMemoryTransportFault.SettlesBeforeTheReceiverCompletes,
         InMemoryTransportFault.SettlesTwice,
+        InMemoryTransportFault.PausesAsRedeliveries,
         InMemoryTransportFault.SettlesAgainWhenAStepAfterItThrows,
         InMemoryTransportFault.DeadLettersAtHostStop,
         InMemoryTransportFault.SendReturnsBeforeTheBrokerHoldsIt,
@@ -89,6 +90,8 @@ public sealed class FaultyTransportTests(ITestOutputHelper output)
         InMemoryTransportFault.SettlesBeforeTheReceiverCompletes => ["Consume_NothingIsSettledWhileTheReceiverIsOutstanding"],
         InMemoryTransportFault.SettlesTwice =>
             ["Consume_ADeliveryIsSettledAtMostOnce", "Consume_ADeliveryIsSettledAtMostOnce_EvenWhenAStepAfterTheSettlementThrows"],
+        InMemoryTransportFault.PausesAsRedeliveries =>
+            ["Consume_PauseAndRedeliver_PausesThenRedelivers"],
         InMemoryTransportFault.SettlesAgainWhenAStepAfterItThrows =>
             ["Consume_ADeliveryIsSettledAtMostOnce_EvenWhenAStepAfterTheSettlementThrows"],
         InMemoryTransportFault.DeadLettersAtHostStop =>
@@ -120,6 +123,11 @@ public sealed class FaultyTransportTests(ITestOutputHelper output)
                 failure.Scenario.ShouldBe(name);
                 failure.Obligation.ShouldBe(scenario.Obligation);
                 failure.Message.ShouldContain(scenario.Obligation);
+                if (fault is InMemoryTransportFault.PausesAsRedeliveries)
+                {
+                    // Failed for its reason: the message dead-lettered once the budget's attempts were spent on pauses.
+                    failure.Observed.ShouldContain("dead-lettered 1");
+                }
             }
         }
     }

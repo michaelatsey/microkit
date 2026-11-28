@@ -23,7 +23,7 @@ internal static class TransportScenarios
             RedeliverAsync);
         yield return Create(
             "Consume_PauseAndRedeliver_PausesThenRedelivers",
-            "A delivery the receiver answers PauseAndRedeliver is put back and delivered again once the endpoint's pause has passed.",
+            "A pause is not a delivery attempt: a delivery the receiver answers PauseAndRedeliver is put back and delivered again once the endpoint's pause has passed, more times than the endpoint's delivery budget, and is never dead-lettered for it.",
             PauseAndRedeliverAsync);
         yield return Create(
             "Consume_UnsettledAtHostStop_LeavesTheMessageHeldForTheNextHost",
@@ -145,20 +145,45 @@ internal static class TransportScenarios
             $"{observed}");
     }
 
+    /// <summary>The largest delivery budget a fixture may declare: the scenario pauses one time more than it.</summary>
+    private const int MaxDeliveryBudget = 1000;
+
     private static async Task PauseAndRedeliverAsync(TransportRun run, CancellationToken ct)
     {
+        // One pause more than the delivery budget: a transport that counted a pause as an attempt dead-letters the
+        // message before the receiver ever answers Acknowledge.
+        var budget = run.Host.DeliveryBudget;
+        if (budget is < 1 or > MaxDeliveryBudget)
+        {
+            throw run.Fail(
+                $"the fixture's DeliveryBudget between 1 and {MaxDeliveryBudget}",
+                $"{budget}: the scenario pauses one time more than the budget, so it must be the endpoint's real one");
+        }
+
+        var pauses = budget + 1;
         var message = run.Envelope();
-        run.Receiver.Script = static (_, delivery, _, _) => Answer(delivery == 1 ? ReceiveDisposition.PauseAndRedeliver : ReceiveDisposition.Acknowledge);
+        run.Receiver.Script = (_, delivery, _, _) => Answer(delivery <= pauses ? ReceiveDisposition.PauseAndRedeliver : ReceiveDisposition.Acknowledge);
         await run.Host.StartConsumingAsync(ct).ConfigureAwait(false);
         await run.Host.Transport.SendAsync(message, ct).ConfigureAwait(false);
         await run.ReturnedAsync(message.Id, 1, "the receiver answered the delivery", ct).ConfigureAwait(false);
 
         // The pause is the transport's own: the clock is moved until the message comes back, never waited out.
-        await run.DeliveredAsync(message.Id, 2, "the message delivered again once the pause passed", () => run.Time.Advance(TimeSpan.FromSeconds(1)), ct).ConfigureAwait(false);
-        var observed = await run.ObservedAsync(message.Id, static o => o.Acknowledged, "the redelivery acknowledged", ct).ConfigureAwait(false);
+        var what = $"the message delivered again after each of {pauses} pauses — one more than the delivery budget of {budget}: a pause is not a delivery attempt";
+        try
+        {
+            await run.DeliveredAsync(message.Id, pauses + 1, what, () => run.Time.Advance(TimeSpan.FromSeconds(1)), ct).ConfigureAwait(false);
+        }
+        catch (ConformanceException missing)
+        {
+            // The report names what the broker did: a transport that counts pauses has dead-lettered the message.
+            var side = await run.ObserveOnceAsync(message.Id, what, ct).ConfigureAwait(false);
+            throw run.Fail(what, $"{missing.Observed}; the broker side: {side}");
+        }
+
+        var observed = await run.ObservedAsync(message.Id, static o => o.Acknowledged || o.DeadLetters > 0, "the last delivery acknowledged", ct).ConfigureAwait(false);
         run.Expect(
-            observed is { Deliveries: 2, Requeues: 1, Acknowledged: true, DeadLetters: 0 },
-            "requeued once, delivered again after the pause, then acknowledged, never dead-lettered",
+            observed.DeadLetters == 0 && observed.Acknowledged && observed.Deliveries == pauses + 1 && observed.Requeues == pauses,
+            $"requeued after each of {pauses} pauses, delivered {pauses + 1} times, then acknowledged, never dead-lettered: a pause is not a delivery attempt",
             $"{observed}");
     }
 
