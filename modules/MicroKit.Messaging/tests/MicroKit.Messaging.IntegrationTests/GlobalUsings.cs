@@ -6,4 +6,4 @@ global using Microsoft.EntityFrameworkCore;
 global using Shouldly;
 global using Xunit;
 global using MicroKit.Messaging.Spi;
-global using MicroKit.Messaging.Processing;   // internal drain seams via InternalsVisibleTo (#185, removed by #135)
+global using MicroKit.Messaging.Processing;   // internal drain seams via InternalsVisibleTo (#185; their removal is #221)
