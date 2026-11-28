@@ -1,4 +1,9 @@
+using System.Diagnostics;
+using System.Net.Sockets;
+using Npgsql;
 using Testcontainers.PostgreSql;
+using Xunit.Abstractions;
+using Xunit.Sdk;
 
 namespace MicroKit.Messaging.IntegrationTests.PostgreSql;
 
@@ -18,8 +23,11 @@ namespace MicroKit.Messaging.IntegrationTests.PostgreSql;
 /// throws and the whole collection fails: by design, since CI must never skip.
 /// </para>
 /// </remarks>
-public sealed class PostgreSqlFixture : IAsyncLifetime
+public sealed class PostgreSqlFixture(IMessageSink diagnostics) : IAsyncLifetime
 {
+    /// <summary>How long the host may take to reach the server once the container reports it ready.</summary>
+    internal static readonly TimeSpan ReachableDeadline = TimeSpan.FromSeconds(60);
+
     private PostgreSqlContainer? _container;
 
     /// <summary>Gets the connection string for the running container.</summary>
@@ -46,6 +54,82 @@ public sealed class PostgreSqlFixture : IAsyncLifetime
             .Build();
 
         await _container.StartAsync();
+        await ReachableFromTheHostAsync(_container.GetConnectionString());
+    }
+
+    /// <summary>
+    /// Opens a connection from this host before any test runs, retrying while the server is not yet reachable.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Testcontainers' PostgreSQL wait runs <c>pg_isready --host localhost</c> inside the container, over TCP, so
+    /// it passes only once the server listens after the image's initialization scripts
+    /// (<c>src/Testcontainers.PostgreSql/PostgreSqlBuilder.cs:274-275</c>, testcontainers-dotnet <c>37e516e</c>).
+    /// Ready inside the container is not reachable from the host: Docker Desktop publishes the port on the
+    /// Windows side, and that forwarding can lag. In #135's stability runs (V8, run 9) the wait's
+    /// <c>pg_isready</c> exited 2, 2, 1, then 0 at 16:21:52; the first test failed within that second with
+    /// <c>Failed to connect to 127.0.0.1:55544 — Connection refused</c>, and every test of the collection
+    /// after it.
+    /// </para>
+    /// <para>
+    /// Retried only on what a server not yet reachable raises: a <see cref="SocketException"/> inside the
+    /// <see cref="NpgsqlException"/> (refused, reset), and <c>57P03</c> (the server is starting up). Anything
+    /// else is thrown at once. The attempts are reported as an xUnit diagnostic message, shown when the test
+    /// project sets <c>diagnosticMessages</c> in its <c>xunit.runner.json</c>.
+    /// </para>
+    /// </remarks>
+    private async Task ReachableFromTheHostAsync(string connectionString)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var attempts = 0;
+        while (true)
+        {
+            attempts++;
+            try
+            {
+                await using var connection = new NpgsqlConnection(connectionString);
+                await connection.OpenAsync();
+                diagnostics.OnMessage(new DiagnosticMessage(
+                    $"PostgreSqlFixture: the server answered from the host after {attempts} attempt(s), " +
+                    $"{Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} ms after the container reported it ready."));
+                return;
+            }
+            catch (Exception ex) when (NotYetReachable(ex))
+            {
+                if (Stopwatch.GetElapsedTime(started) >= ReachableDeadline)
+                {
+                    throw new InvalidOperationException(
+                        $"The PostgreSQL container reported ready, but the host could not reach it in {ReachableDeadline.TotalSeconds:F0} s " +
+                        $"({attempts} attempt(s)); the last error: {ex.GetType().Name}: {ex.Message}",
+                        ex);
+                }
+
+                await Task.Delay(100);
+            }
+        }
+    }
+
+    private static bool NotYetReachable(Exception exception)
+    {
+        if (exception is PostgresException { SqlState: "57P03" })
+        {
+            return true;
+        }
+
+        if (exception is not NpgsqlException)
+        {
+            return false;
+        }
+
+        for (var inner = exception.InnerException; inner is not null; inner = inner.InnerException)
+        {
+            if (inner is SocketException)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public async Task DisposeAsync()
