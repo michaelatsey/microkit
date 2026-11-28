@@ -155,14 +155,16 @@ await ctx.SaveChangesAsync();
 > **Why a token and not `FOR UPDATE SKIP LOCKED`.** The EF package is provider-neutral, and a
 > locking clause would leave the production claim untestable on SQLite. Under `READ COMMITTED` a
 > blocked `UPDATE` re-evaluates its `WHERE` against the committed row, so the loser does not match.
-> Proven by `PostgreSql/OutboxClaimConcurrencyTests`, not assumed.
+> Proven by the store conformance on PostgreSQL (`OutboxClaim_OneRowRacedByManyClaims_IsWonExactlyOnce`,
+> `OutboxClaim_ConcurrentClaimsAreDisjoint_BoundedAndLoseNothing`), not assumed.
 
 **The inbox claim** has the same shape, with two differences that are not optional:
 
 - Candidates are selected by the single-column **`RowId`**, ordered on `ReceivedAtUtc`. Two
   `Contains` over the compound (`MessageId`, `ConsumerType`) key select the cross product and break
-  the `batchSize` bound (`ClaimBatchAsync_NeverExceedsBatchSize`,
-  `PostgreSql/InboxClaimConcurrencyTests`).
+  the `batchSize` bound (the store conformance's
+  `InboxClaim_ConcurrentClaimsOverAFannedOutQueue_AreDisjointAndBounded`;
+  `PostgreSql/InboxClaimConcurrencyTests` pins the `RowId` `Contains` translation).
 - Claimable = not dead-lettered and `Failed` or `Received`, or `Processing` with an expired lease,
   with `NextRetryAtUtc` reached. The read-back always runs and fills the key → `RowId` map the
   settlement uses, so settle on the instance that claimed.
@@ -424,7 +426,8 @@ builder.HasIndex(m => new { m.MessageId, m.ConsumerType })
 
 // ClaimToken is a concurrency token. MarkClaimedProcessedAsync is a tracked update; without this
 // line the UPDATE carries the primary key alone and the lost update returns. Removing it breaks no
-// test that does not exercise concurrency (PostgreSql/InboxLeaseExpiryTests does).
+// test that does not exercise concurrency (the store conformance's
+// InboxGuard_ARetryWhoseLeaseExpiredMidAttempt_RollsBackEntirely_AndTheWinnerStands does).
 builder.Property(m => m.ClaimToken).IsConcurrencyToken();
 ```
 

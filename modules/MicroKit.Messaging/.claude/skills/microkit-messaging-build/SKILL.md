@@ -30,10 +30,10 @@ dotnet build modules/MicroKit.Messaging/src/MicroKit.Messaging.Abstractions/
 dotnet build modules/MicroKit.Messaging/src/MicroKit.Messaging/
 dotnet build modules/MicroKit.Messaging/src/MicroKit.Messaging.EntityFrameworkCore/
 dotnet build modules/MicroKit.Messaging/src/MicroKit.Messaging.MediatR/
+dotnet build modules/MicroKit.Messaging/src/MicroKit.Messaging.Testing/
 ```
 
-> `src/` holds exactly these four projects. `MicroKit.Messaging.Testing` is planned but **not
-> built** (L0 finding #19) — a build or pack command naming it fails.
+> `src/` holds exactly these five projects.
 
 ## Dependency-Safe Build Order
 
@@ -41,8 +41,8 @@ Build in this order when building incrementally (avoids restore failures):
 
 1. `MicroKit.Messaging.Abstractions`
 2. `MicroKit.Messaging` (Core)
-3. `MicroKit.Messaging.EntityFrameworkCore` and `MicroKit.Messaging.MediatR` (either order —
-   both depend on Core, neither on the other)
+3. `MicroKit.Messaging.EntityFrameworkCore`, `MicroKit.Messaging.MediatR` and
+   `MicroKit.Messaging.Testing` (any order — each depends on Core, none on another)
 4. `tests/*` (any order — except that `MicroKit.Messaging.IntegrationTests` references
    `MicroKit.Messaging.IntegrationTests.SecondModule`, which builds first)
 

@@ -77,6 +77,13 @@ public sealed class PostgreSqlFixture(IMessageSink diagnostics) : IAsyncLifetime
     /// else is thrown at once. The attempts are reported as an xUnit diagnostic message, shown when the test
     /// project sets <c>diagnosticMessages</c> in its <c>xunit.runner.json</c>.
     /// </para>
+    /// <para>
+    /// Its limit: the forwarding can lag, or not come up at all for a container. After the D9 fix (V8, run 3) the
+    /// container stayed alive from 19:20:19 to 19:21:23, its wait passed, and the host was refused for 60 s, 594
+    /// attempts. The probe does not recover that case; it turns it into one clear fixture failure, bounded by
+    /// <see cref="ReachableDeadline"/>, instead of every test of the collection failing. No run has shown a lag the
+    /// retry outlasted; in every other run the first connection opened (1 attempt, about 100 ms).
+    /// </para>
     /// </remarks>
     private async Task ReachableFromTheHostAsync(string connectionString)
     {

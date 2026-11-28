@@ -34,10 +34,18 @@ MicroKit.Messaging.MediatR                            the ADR-MSG-009 carve-out
     ← Microsoft.Extensions.Logging.Abstractions
     (MediatR and MicroKit.MediatR.Abstractions arrive transitively through MicroKit.MediatR;
      there is no direct PackageReference to MediatR or MediatR.Contracts)
+
+MicroKit.Messaging.Testing                            the conformance suites (#135), framework-neutral
+    ← MicroKit.Messaging.Abstractions                 same module, unconditional
+    ← MicroKit.Messaging (Core)                       same module, unconditional (MessageStoreInstance
+                                                      and the store registration types live there)
+    ← Microsoft.Extensions.DependencyInjection.Abstractions
+    ← Microsoft.Extensions.Logging.Abstractions       (the logging provider a transport scenario arms)
+    ← Microsoft.Extensions.TimeProvider.Testing       (the FakeTimeProvider a suite hands the provider)
 ```
 
-`src/` holds exactly these four projects. No broker provider and no `MicroKit.Messaging.Testing`
-project exists; the in-memory transport ships in Core, and no broker transport ships.
+`src/` holds exactly these five projects. No broker provider exists; the in-memory transport ships
+in Core, and no broker transport ships.
 
 The glue is built on the public SPI only: `MicroKit.Messaging` grants it no `InternalsVisibleTo`.
 
@@ -51,17 +59,20 @@ The glue is built on the public SPI only: `MicroKit.Messaging` grants it no `Int
 | Project | ProjectReference | Notable PackageReference |
 |---|---|---|
 | `MicroKit.Messaging.UnitTests` | Abstractions, Core | `Microsoft.Extensions.DependencyInjection`, `.Logging`, `.Hosting` (the generic host of the verification tests, #187), `.TimeProvider.Testing` |
-| `MicroKit.Messaging.IntegrationTests` | Abstractions, Core, EntityFrameworkCore, `IntegrationTests.SecondModule` | `Microsoft.EntityFrameworkCore.Sqlite`, `Npgsql.EntityFrameworkCore.PostgreSQL`, `Testcontainers.PostgreSql`, `Microsoft.Extensions.Hosting`, `.TimeProvider.Testing` |
+| `MicroKit.Messaging.IntegrationTests` | Abstractions, Core, EntityFrameworkCore, Testing, `IntegrationTests.SecondModule` | `Microsoft.EntityFrameworkCore.Sqlite`, `Npgsql.EntityFrameworkCore.PostgreSQL`, `Testcontainers.PostgreSql`, `Microsoft.Extensions.Hosting`, `.TimeProvider.Testing` |
+| `MicroKit.Messaging.IntegrationTests.Conformance` | Abstractions, Core, EntityFrameworkCore, Testing — and no `InternalsVisibleTo`: the EF store runs the store conformance through its public API only | `Microsoft.EntityFrameworkCore.Sqlite`, `Npgsql.EntityFrameworkCore.PostgreSQL`, `Testcontainers.PostgreSql`, `Microsoft.Extensions.DependencyInjection`, `.TimeProvider.Testing` |
 | `MicroKit.Messaging.IntegrationTests.SecondModule` | Abstractions | none (`IsTestProject=false`: a second assembly for the multi-store tests) |
-| `MicroKit.Messaging.ArchitectureTests` | Abstractions, Core, EntityFrameworkCore, MediatR | `NetArchTest.Rules` |
+| `MicroKit.Messaging.ArchitectureTests` | Abstractions, Core, EntityFrameworkCore, MediatR, Testing | `NetArchTest.Rules` |
 | `MicroKit.Messaging.MediatR.UnitTests` | MediatR | `Microsoft.Extensions.DependencyInjection` |
 | `MicroKit.Messaging.MediatR.IntegrationTests` | Abstractions, Core, EntityFrameworkCore, MediatR; cross-module: `MicroKit.MediatR`, `MicroKit.MediatR.Behaviors`, `MicroKit.Persistence.EntityFrameworkCore`, `MicroKit.Domain`, `MicroKit.Result` | `Microsoft.EntityFrameworkCore`, `.Sqlite`, `Npgsql.EntityFrameworkCore.PostgreSQL`, `Testcontainers.PostgreSql`, `Microsoft.Extensions.Hosting`, `.Logging`, `.DependencyInjection` |
 
 Every test project also takes the test stack: `Microsoft.NET.Test.Sdk`, `xunit`,
 `xunit.runner.visualstudio`, `Shouldly`, `coverlet.collector`, and `NSubstitute` (all except
-ArchitectureTests and SecondModule). `MicroKit.Messaging.MediatR.IntegrationTests` compiles the
+ArchitectureTests, SecondModule and IntegrationTests.Conformance). `MicroKit.Messaging.MediatR.IntegrationTests` compiles the
 core suite's PostgreSQL fixture and Docker gate (`PostgreSqlFixture.cs`,
-`DockerRequiredFactAttribute.cs`, `StoreDatabase.cs`) as linked files.
+`DockerRequiredFactAttribute.cs`, `StoreDatabase.cs`) as linked files; `MicroKit.Messaging.IntegrationTests.Conformance`
+links `PostgreSqlFixture.cs` and `DockerRequiredFactAttribute.cs`, with an `xunit.runner.json` of its own
+(`diagnosticMessages`, for the fixture's report).
 
 ### InternalsVisibleTo
 
@@ -111,6 +122,7 @@ See the monorepo root `.claude/rules/cross-module-references.md` for the full ca
 | `Core` | Abstractions, `MicroKit.Execution.Abstractions`, `Microsoft.Extensions.{DependencyInjection,Hosting,Logging}.Abstractions`, `Microsoft.Extensions.Options`, `Microsoft.Extensions.Options.ConfigurationExtensions` |
 | `EntityFrameworkCore` | Core, `MicroKit.Persistence.EntityFrameworkCore`, `Microsoft.EntityFrameworkCore.Relational`, `Microsoft.Extensions.DependencyInjection.Abstractions` |
 | `MediatR` | Core, `MicroKit.MediatR`, `MicroKit.Domain`, `Microsoft.Extensions.{DependencyInjection,Logging}.Abstractions` |
+| `Testing` | Abstractions, Core, `Microsoft.Extensions.{DependencyInjection,Logging}.Abstractions`, `Microsoft.Extensions.TimeProvider.Testing`. No test framework, assertion or mocking library, no EF Core (`TestingPackageArchitectureTests`) |
 | test projects | the `src/` projects they test, the test stack above, and the packages in the table above |
 
 A new edge is a change to this matrix, approved before it is made.

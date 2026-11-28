@@ -130,7 +130,8 @@ notification handler), or another source's `LocalConsumer.ConsumerType`.
 | `EnvelopeReceiver` | `IEnvelopeReceiver`: maps a delivery verdict to a `ReceiveDisposition` |
 | `{Noun}Registry` | `IntegrationEventRegistry` (wire type ↔ local type), `MessageHandlerRegistry`, `LocalConsumerRegistry` |
 | MediatR glue | `DomainEventNotificationSink` (an `IDomainEventsSink` sending through `ILocalMessageSender`), `DomainEventsDispatchMiddleware` (dispatches cascade events after the handler), `NotificationHandlerSource` (each `INotificationHandler` a `LocalConsumer`) |
-| Test doubles (tests only) | `Recording{Noun}`, `Scripted{Noun}`, `Capturing{Noun}`, `InMemoryInbox{Noun}` — there is no `MicroKit.Messaging.Testing` package |
+| Test doubles (tests only) | `Recording{Noun}`, `Scripted{Noun}`, `Capturing{Noun}`, `InMemoryInbox{Noun}` |
+| Conformance (`MicroKit.Messaging.Testing`) | `{Subject}Conformance` (`MessageStoreConformance`, `MessageTransportConformance`: the scenarios), `I{Subject}Fixture` / `I{Subject}TestHost` (what a provider implements), `{Subject}TestContext` (what the suite hands it), `StoreCapabilities`, `TransportCapabilities` (the capabilities a fixture may declare missing), `ConformanceScenario<TFixture>`, `ConformanceException`. A scenario's name follows the test names below; its obligation is a sentence |
 | Broker provider | `{Provider}Transport`, registered by `Add{Provider}Transport()`. The `Add{Provider}Transport()` shape is reserved for methods that wire a real broker |
 
 ---
@@ -183,8 +184,8 @@ PascalCase segments joined by `_`, either form:
 
 ```
 {Member}_{Scenario}_{ExpectedResult}      for one member of one type
-  ClaimBatchAsync_WhenManyProcessorsRaceOnOneRow_ExactlyOneWins
-  ApplyOutcomesAsync_WithStaleToken_WritesNothing
+  ClaimBatchAsync_WhenNothingEligible_ReturnsEmptyClaim
+  BeginAsync_WhenTheContextAlreadyHasATransaction_Refuses
   ReceiveAsync_WhenOneHandlersRowExists_SkipsItAndStillRunsTheOthers
   DispatchAsync_DoesNotDeserializeThePayload
 

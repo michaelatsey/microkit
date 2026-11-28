@@ -2,6 +2,37 @@
 
 ## [Unreleased] — the store and transport conformance in MicroKit.Messaging.Testing (#135)
 
+### Added
+
+- **`MicroKit.Messaging.Testing`**, a new package: the conformance suites a store or transport provider
+  runs, from any test framework. It references no test framework, assertion or mocking library and no
+  EF Core. A scenario (`ConformanceScenario<TFixture>`) has a name, an obligation and the capabilities it
+  needs; `RunAsync(fixture, variant, ct)` returns `ConformanceResult.Passed`, or a result whose `NotApplicable` names a
+  capability the fixture declares missing, and a broken obligation throws `ConformanceException`
+  (`Scenario`, `Obligation`, `Expected`, `Observed`).
+- **The store conformance, `MessageStoreConformance`** (46 scenarios): the claim — atomic under
+  concurrency, bounded, in dispatch order, its lease, its endpoint, tenant, consumer and pair filters,
+  never a row with no tenant left out — fenced settlement, the inbox guard, the dead-letter list oldest
+  first, requeue and parking, retention, disposal, the commit signal, partitioned instances. A provider
+  implements `IMessageStoreFixture` (`CreateHostAsync` → `IMessageStoreTestHost`) over the
+  `MessageStoreTestContext` the suite hands it; the capabilities are
+  `StoreCapabilities.PartitionedStore` and `StoreCapabilities.ConcurrentWriteTransactions`.
+- **The transport conformance, `MessageTransportConformance`** (11 scenarios): nothing settled while the
+  receiver is outstanding, each `ReceiveDisposition` mapped to its broker operation, a delivery settled
+  at most once — even when a step after the settlement throws — a delivery interrupted by a host stop
+  held for the next host, even when every logger but the generic host's own throws, `SendAsync`
+  returning only once the broker holds the message, a message sent before the loop starts delivered once
+  it does. A provider implements `IMessageTransportFixture` (`CreateHostAsync` →
+  `IMessageTransportTestHost`, reporting a `BrokerObservation` per message) over the
+  `MessageTransportTestContext` the suite hands it; the endpoint runs one delivery in flight. The
+  capability is `TransportCapabilities.FaultAfterSettlement`.
+- The EF Core store passes the store conformance on PostgreSQL under four variants — default,
+  `UseRelationalNulls()`, `EnableRetryOnFailure()`, `NoTracking` — and on SQLite, where the lease lost
+  mid-attempt is not run (`ConcurrentWriteTransactions` declared missing). The in-memory transport passes
+  the transport conformance through a bridge — its consume loop does not call `IEnvelopeReceiver` (#222) —
+  where at most once after a fault following the settlement is not run (`FaultAfterSettlement` declared
+  missing).
+
 ### Fixed
 
 - **A delivery interrupted by a host stop is no longer dead-lettered when a logging provider throws.** Every

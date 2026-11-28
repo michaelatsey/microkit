@@ -39,8 +39,7 @@ Packages — Phase 1
 [ ] MicroKit.Messaging (Core) — implemented + tests passing
 [ ] MicroKit.Messaging.EntityFrameworkCore — implemented + tests passing
 [ ] MicroKit.Messaging.MediatR — implemented + tests passing
-[ ] (MicroKit.Messaging.Testing — NOT built; L0 finding #19. Do not block the release on it, and
-    do not list it as a published package until the project exists.)
+[ ] MicroKit.Messaging.Testing — the conformance suites + their runs passing (#135)
 
 
 Tests
