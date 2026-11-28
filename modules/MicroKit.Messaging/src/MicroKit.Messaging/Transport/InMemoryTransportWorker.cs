@@ -67,10 +67,10 @@ internal sealed class InMemoryTransportWorker(
 
         // A singleton, resolved through a scope only because a hosted service takes the scope
         // factory and nothing narrower; the scope owns none of it.
-        MessageReceivePipeline pipeline;
+        Func<MessageEnvelope, CancellationToken, ValueTask<DeliveryOutcome>> deliver;
         using (var scope = scopeFactory.CreateScope())
         {
-            pipeline = scope.ServiceProvider.GetRequiredService<MessageReceivePipeline>();
+            deliver = scope.ServiceProvider.GetRequiredService<MessageReceivePipeline>().DeliverAsync;
         }
 
         // Under the module's one loop guard: only a host stop ends the loop, and no log call can.
@@ -78,7 +78,7 @@ internal sealed class InMemoryTransportWorker(
             async ct =>
             {
                 var envelope = await broker.DequeueAsync(endpoint, ct).ConfigureAwait(false);
-                return await ProcessOneAsync(pipeline, endpoint, envelope, ct).ConfigureAwait(false);
+                return await ProcessOneAsync(deliver, endpoint, envelope, ct).ConfigureAwait(false);
             },
             OnLoopFault,
             timeProvider,
@@ -156,7 +156,9 @@ internal sealed class InMemoryTransportWorker(
     /// <para>
     /// The safety net (#186): no exception from one message may end the consume loop, and the
     /// envelope — already off the queue — is never dropped. The pipeline turns every failure into a
-    /// verdict; a fault that still escapes it is settled as permanent and dead-lettered.
+    /// verdict, and none of its log calls can throw; a fault that still escapes it is settled as permanent and
+    /// dead-lettered while the host runs, and left unsettled — requeued for the next host — once the host is
+    /// stopping (#135): a stop is never the message's failure.
     /// </para>
     /// <para>
     /// <b>Settle first, log afterwards.</b> Every log call of this loop goes through
@@ -165,8 +167,8 @@ internal sealed class InMemoryTransportWorker(
     /// dead-lettered, nothing settles it again, whatever fails afterwards.
     /// </para>
     /// </remarks>
-    private async ValueTask<TimeSpan?> ProcessOneAsync(
-        MessageReceivePipeline pipeline,
+    internal async ValueTask<TimeSpan?> ProcessOneAsync(
+        Func<MessageEnvelope, CancellationToken, ValueTask<DeliveryOutcome>> deliver,
         string endpoint,
         MessageEnvelope envelope,
         CancellationToken stoppingToken)
@@ -177,10 +179,17 @@ internal sealed class InMemoryTransportWorker(
         DeliveryOutcome outcome;
         try
         {
-            outcome = await pipeline.DeliverAsync(envelope, stoppingToken).ConfigureAwait(false);
+            outcome = await deliver(envelope, stoppingToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (MessageReceivePipeline.IsShutdown(ex, stoppingToken))
         {
+            outcome = new DeliveryOutcome(DeliveryVerdict.Unsettled, ex);
+        }
+        catch (Exception ex) when (stoppingToken.IsCancellationRequested)
+        {
+            // Whatever escaped, the host is stopping: a stop is never the message's failure, so it is left for the
+            // next host (#135), not dead-lettered because the fault was not a cancellation.
+            escaped = ex;
             outcome = new DeliveryOutcome(DeliveryVerdict.Unsettled, ex);
         }
         catch (Exception ex)

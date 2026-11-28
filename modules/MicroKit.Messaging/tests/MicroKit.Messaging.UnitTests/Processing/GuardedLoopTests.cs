@@ -378,11 +378,19 @@ public sealed class GuardedLoopTests
 /// <summary>A logger whose every call throws: a logging provider that has failed.</summary>
 internal sealed class ThrowingLogger<T> : ILogger<T>
 {
+    private int _thrown;
+
+    /// <summary>How many log calls threw: a test's control that the logger was reached.</summary>
+    public int Thrown => Volatile.Read(ref _thrown);
+
     public IDisposable? BeginScope<TState>(TState state)
         where TState : notnull => null;
 
     public bool IsEnabled(LogLevel logLevel) => true;
 
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-        => throw new InvalidOperationException("The logging provider failed.");
+    {
+        Interlocked.Increment(ref _thrown);
+        throw new InvalidOperationException("The logging provider failed.");
+    }
 }

@@ -1,5 +1,18 @@
 # Changelog — MicroKit.Messaging
 
+## [Unreleased] — the store and transport conformance in MicroKit.Messaging.Testing (#135)
+
+### Fixed
+
+- **A delivery interrupted by a host stop is no longer dead-lettered when a logging provider throws.** Every
+  log call of the receive pipeline was unguarded: a throwing logger made `MessageReceivePipeline.DeliverAsync`
+  throw, and the in-memory consume loop settled the escaped fault as permanent. A delivery stopped mid-handler
+  was dead-lettered instead of being left for the next host, and a transient handler failure was dead-lettered
+  instead of redelivered. The pipeline, and the store-instance mapping it consults for a partitioned store, now
+  log through a logger that cannot throw, so `IEnvelopeReceiver.ReceiveAsync` keeps its promise that every
+  outcome is a disposition; and `InMemoryTransportWorker` and the local queue's `LocalQueueWorker` leave a
+  delivery the host stop interrupted unsettled, whatever escaped (case 2 of #135's 2026-11-10 comment).
+
 ## [Unreleased] — the inbox back-off is held per consumer and tenant (#210)
 
 ### Breaking

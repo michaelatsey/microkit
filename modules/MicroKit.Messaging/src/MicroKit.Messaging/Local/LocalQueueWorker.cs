@@ -38,12 +38,16 @@ internal sealed class LocalQueueWorker(
             pipeline = scope.ServiceProvider.GetRequiredService<MessageReceivePipeline>();
         }
 
+        // One delegate for the loop's life, never one per message.
+        Func<LocalEntry, CancellationToken, ValueTask<DeliveryOutcome>> deliver =
+            (entry, ct) => pipeline.DeliverLocalAsync(entry.Message, entry.ConsumerType, ct: ct);
+
         // Under the module's one loop guard: only a host stop ends the loop, and no log call can.
         await GuardedLoop.RunAsync(
             async ct =>
             {
                 var entry = await queue.DequeueAsync(ct).ConfigureAwait(false);
-                return await ProcessOneAsync(pipeline, entry, ct).ConfigureAwait(false);
+                return await ProcessOneAsync(deliver, entry, ct).ConfigureAwait(false);
             },
             OnLoopFault,
             timeProvider,
@@ -109,16 +113,22 @@ internal sealed class LocalQueueWorker(
         "Design",
         "CA1031:Do not catch general exception types",
         Justification = "No fault of one message may end the loop; it is settled as permanent.")]
-    private async ValueTask<TimeSpan?> ProcessOneAsync(
-        MessageReceivePipeline pipeline, LocalEntry entry, CancellationToken stoppingToken)
+    internal async ValueTask<TimeSpan?> ProcessOneAsync(
+        Func<LocalEntry, CancellationToken, ValueTask<DeliveryOutcome>> deliver, LocalEntry entry, CancellationToken stoppingToken)
     {
         DeliveryOutcome outcome;
         try
         {
-            outcome = await pipeline.DeliverLocalAsync(entry.Message, entry.ConsumerType, ct: stoppingToken).ConfigureAwait(false);
+            outcome = await deliver(entry, stoppingToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (MessageReceivePipeline.IsShutdown(ex, stoppingToken))
         {
+            outcome = new DeliveryOutcome(DeliveryVerdict.Unsettled, ex);
+        }
+        catch (Exception ex) when (stoppingToken.IsCancellationRequested)
+        {
+            // Whatever escaped, the host is stopping: a stop is never the message's failure (#135), as in the
+            // in-memory transport's loop.
             outcome = new DeliveryOutcome(DeliveryVerdict.Unsettled, ex);
         }
         catch (Exception ex)

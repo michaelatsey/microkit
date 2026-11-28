@@ -107,6 +107,7 @@ InMemoryTransportTests.ADependencyUnavailable_PausesTheEndpoint_AndRedeliversWit
 InMemoryTransportTests.AddMicroKitMessaging_RegistersNoHostedServiceButItsValidator
 MalformedEnvelopeTests.ASerializerThrowingOperationCanceledDuringShutdown_RequeuesWithTheAttemptCountUnchanged
 SafetyNetTests.WithAThrowingLogger_AFaultInTheDeliveryPath_DeadLettersOnce_AndTheLoopKeepsConsuming
+ReceivePathLoggingTests.*                       — a throwing logger during a stop is Unsettled (both paths), a transient failure Redeliver; ReceiveAsync never throws; the worker's stop clause alone
 ```
 
 ### The receive pipeline and the guard (`UnitTests/Bus`, `UnitTests/Processing`)
