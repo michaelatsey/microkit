@@ -4,8 +4,9 @@ namespace MicroKit.Messaging.IntegrationTests.Stores;
 
 /// <summary>
 /// What is the EF inbox store's own, under SQLite: the exception types it raises, its refusal of a context
-/// that already has a transaction, its untracked read, a row of the pre-#188 <c>Received</c> state still
-/// claimed, the structural lease-lost test, and its indexes.
+/// that already has a transaction, its untracked read, the pre-#188 <c>Received</c> state — still claimed once
+/// due, never requeued, never deleted by retention — the requeued row's status, the structural lease-lost test,
+/// and its indexes.
 /// </summary>
 /// <remarks>
 /// The contract every store owes — the guard, the claim, its exclusions, settlement, the operator's exit,
@@ -171,6 +172,31 @@ public sealed class EfInboxStoreTests
             row.LockedUntilUtc.ShouldBe(Now.Add(Lease));
         });
 
+    /// <summary>
+    /// Kept beside the store conformance, which seeds through the SPI only: a row in the
+    /// <see cref="InboxMessageStatus.Received"/> state, which no path writes since #188, is claimed once due and
+    /// not before.
+    /// </summary>
+    [Fact]
+    public Task ClaimBatchAsync_ClaimsAReceivedRowOnceDue_AndNoUnprocessableOne()
+        => Task.Run(async () =>
+        {
+            var (conn, ctx) = CreateIsolatedDb();
+            await using var _ = conn;
+            await using var __ = ctx;
+
+            ctx.InboxMessages.AddRange(
+                BuildInboxMessage(status: InboxMessageStatus.Processed, consumerType: "A"),
+                BuildInboxMessage(deadLettered: true, status: InboxMessageStatus.Failed, consumerType: "B"),
+                BuildInboxMessage(consumerType: "C", nextRetryAtUtc: Now.AddMinutes(5)),
+                BuildInboxMessage(consumerType: "D"));
+            await ctx.SaveChangesAsync();
+
+            // The control: the due Received row is claimed, so the claim can match a Received row at all.
+            var claim = await Store(ctx).ClaimBatchAsync(10, Lease, InboxClaimExclusions.None);
+            claim.Messages.Select(m => m.ConsumerType).ShouldBe(["D"]);
+        });
+
     // ---------------------------------------------------------------------------
     // Settlement — token guard
     // ---------------------------------------------------------------------------
@@ -198,6 +224,63 @@ public sealed class EfInboxStoreTests
     // Admin and retention — the single-tenant null case the old signature never matched
     // ---------------------------------------------------------------------------
 
+    /// <summary>
+    /// Kept beside the store conformance, which seeds through the SPI only: a row in the
+    /// <see cref="InboxMessageStatus.Received"/> state, which no path writes since #188, is not requeued; and a
+    /// requeued row is <see cref="InboxMessageStatus.Failed"/>, this store's choice — the conformance requires it
+    /// claimable, not a status.
+    /// </summary>
+    [Fact]
+    public Task RequeueAsync_ReturnsWhetherARowWasActuallyRequeued()
+        => Task.Run(async () =>
+        {
+            var (conn, ctx) = CreateIsolatedDb();
+            await using var _ = conn;
+            await using var __ = ctx;
+
+            var dead = BuildInboxMessage(
+                consumerType: "A", deadLettered: true, status: InboxMessageStatus.Failed);
+            var alive = BuildInboxMessage(consumerType: "B");
+            ctx.InboxMessages.AddRange(dead, alive);
+            await ctx.SaveChangesAsync();
+
+            var store = Store(ctx);
+
+            (await store.RequeueAsync(new InboxMessageKey(dead.MessageId, "A"))).ShouldBeTrue();
+            (await store.RequeueAsync(new InboxMessageKey(alive.MessageId, "B"))).ShouldBeFalse(
+                "zero rows means the message was not dead-lettered, which the operator must see");
+
+            var row = await SecondContext(conn).InboxMessages.AsNoTracking()
+                .SingleAsync(m => m.ConsumerType == "A");
+            row.Status.ShouldBe(InboxMessageStatus.Failed, "requeued: due now, nothing counted");
+            row.DeadLettered.ShouldBeFalse();
+            row.RetryCount.ShouldBe(0);
+            row.NextRetryAtUtc.ShouldBeNull();
+        });
+
+    /// <summary>
+    /// Kept beside the store conformance, which seeds through the SPI only: an old row in the
+    /// <see cref="InboxMessageStatus.Received"/> state, which no path writes since #188, is never deleted.
+    /// </summary>
+    [Fact]
+    public Task DeleteProcessedAsync_NeverDeletesAnUnprocessedRow()
+        => Task.Run(async () =>
+        {
+            // Deleting a row the inbox still needs is how retention reopens reprocessing.
+            var (conn, ctx) = CreateIsolatedDb();
+            await using var _ = conn;
+            await using var __ = ctx;
+
+            ctx.InboxMessages.AddRange(
+                BuildInboxMessage(consumerType: "A", receivedAtUtc: Now.AddDays(-400)),
+                BuildInboxMessage(consumerType: "B", status: InboxMessageStatus.Failed,
+                    deadLettered: true, processedAtUtc: Now.AddDays(-400)));
+            await ctx.SaveChangesAsync();
+
+            (await Store(ctx).DeleteProcessedAsync(Now)).ShouldBe(0);
+            (await SecondContext(conn).InboxMessages.AsNoTracking().CountAsync()).ShouldBe(2);
+        });
+
     // ---------------------------------------------------------------------------
     // The two clocks
     // ---------------------------------------------------------------------------
@@ -207,7 +290,8 @@ public sealed class EfInboxStoreTests
     /// on <see cref="InboxMessage.ReceivedAtUtc"/>.
     /// </summary>
     /// <remarks>
-    /// The behavioural test above pins the <c>OrderBy</c>; this pins the schema, because the two
+    /// The store conformance's <c>InboxClaim_IsBoundedByTheBatchSize_AndTakesTheOldestByReceivedAtUtc</c> pins the
+    /// <c>OrderBy</c>; this pins the schema, because the two
     /// fail differently. Adding the business clock to <c>IX_InboxMessages_Processable</c> costs no
     /// correctness and breaks no test — it just makes the column look like a legitimate sort key to
     /// whoever reads the schema next, which is how the outbox acquired the defect in the first

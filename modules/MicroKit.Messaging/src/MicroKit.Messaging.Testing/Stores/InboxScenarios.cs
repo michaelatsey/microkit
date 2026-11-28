@@ -67,11 +67,11 @@ internal static class InboxScenarios
             RaceAsync);
         yield return StoreScenario.Create(
             "InboxClaim_AListedPair_IsNeitherClaimedNorWritten_AndTheSameTenantOfAnotherConsumerIsClaimed",
-            "The rows of a listed (consumer, tenant) pair are neither claimed nor written — status, next attempt, token, lease and retry count unchanged — matched exactly, and the same tenant's rows of another consumer are claimed.",
+            "The rows of a listed (consumer, tenant) pair are neither claimed nor written — status, next attempt, token, lease and retry count unchanged — matched exactly, every listed pair's, and the same tenant's rows of another consumer are claimed.",
             ListedPairAsync);
         yield return StoreScenario.Create(
             "InboxClaim_AListedConsumer_LeavesOutOnlyItsRowsWithATenant",
-            "A listed consumer leaves out only its rows that have a tenant, matched exactly; its rows with no tenant are claimed.",
+            "A listed consumer leaves out only its rows that have a tenant, matched exactly, together with any listed pair's; its rows with no tenant are claimed.",
             ListedConsumerAsync);
         yield return StoreScenario.Create(
             "InboxClaim_ARowWithNoTenantIsNeverLeftOut_AndAnEmptyTenantIdIsATenant",
@@ -103,7 +103,7 @@ internal static class InboxScenarios
             DeadLetteredAsync);
         yield return StoreScenario.Create(
             "InboxRetention_DeletesOnlyProcessedRowsOlderThanTheCut_ForTheTenantAsked",
-            "DeleteProcessedAsync deletes only processed rows processed before the cut, of the tenant named or of every tenant for null, and never an unprocessed row.",
+            "DeleteProcessedAsync deletes only processed rows processed before the cut, of the tenant named or of every tenant for null, and never an unprocessed row, however old.",
             RetentionAsync);
     }
 
@@ -572,6 +572,9 @@ internal static class InboxScenarios
         // Joined without a separator, ("K", "AB") and ("KA", "B") are the same text: each must leave out only its own.
         await ExclusionCaseAsync(run, rows, new InboxClaimExclusions([], [("KA", "B")]), ["KA|B"], ct).ConfigureAwait(false);
         await ExclusionCaseAsync(run, rows, new InboxClaimExclusions([], [("K", "AB")]), ["K|AB"], ct).ConfigureAwait(false);
+
+        // Several pairs: each one's rows left out, not only the first's.
+        await ExclusionCaseAsync(run, rows, new InboxClaimExclusions([], [(X, "B"), (X, "A"), (Y, "C")]), ["X|B", "X|A#1", "X|A#2"], ct).ConfigureAwait(false);
     }
 
     private static async Task ListedConsumerAsync(StoreRun run, CancellationToken ct)
@@ -579,6 +582,9 @@ internal static class InboxScenarios
         var rows = await SeedPairsAsync(run, ct).ConfigureAwait(false);
         await ExclusionCaseAsync(run, rows, new InboxClaimExclusions([X], []), ["X|A#1", "X|A#2", "X|B", "X|A\u001FB", "X|\u001F"], ct).ConfigureAwait(false);
         await ExclusionCaseAsync(run, rows, new InboxClaimExclusions(["K"], []), ["K|AB"], ct).ConfigureAwait(false);
+
+        // A consumer and pairs together: the consumer's rows with a tenant and the listed pair's, never one without the other.
+        await ExclusionCaseAsync(run, rows, new InboxClaimExclusions([Y], [(X, "A"), (X, "C")]), ["Y|A#1", "Y|A#2", "X|A#1", "X|A#2"], ct).ConfigureAwait(false);
     }
 
     private static async Task NullAndEmptyTenantAsync(StoreRun run, CancellationToken ct)
@@ -805,7 +811,8 @@ internal static class InboxScenarios
         var deadOld = Failed(run, Y, null, 2);
         deadOld.DeadLettered = true;
         deadOld.ProcessedAtUtc = run.Now;
-        await run.InsertFailedAsync([deadOld], ct: ct).ConfigureAwait(false);
+        var waitingOld = Failed(run, X, "A", 1);
+        await run.InsertFailedAsync([deadOld, waitingOld], ct: ct).ConfigureAwait(false);
         run.Time.Advance(TimeSpan.FromDays(39));
         var recent = Processed(run, X, null, 2);
         await run.CommitProcessedAsync(recent, ct: ct).ConfigureAwait(false);
@@ -824,6 +831,6 @@ internal static class InboxScenarios
         }
 
         run.Expect(ofA == 1 && ofEvery == 2, "tenant A's old processed row, then every other tenant's", $"{ofA} for A, then {ofEvery} for every tenant");
-        run.ExpectSame([deadOld.RowId, recent.RowId, waiting.RowId], (await run.InboxRowsAsync(ct: ct).ConfigureAwait(false)).Keys, "the rows retention keeps: dead-lettered, recent, waiting");
+        run.ExpectSame([deadOld.RowId, waitingOld.RowId, recent.RowId, waiting.RowId], (await run.InboxRowsAsync(ct: ct).ConfigureAwait(false)).Keys, "the rows retention keeps: dead-lettered, waiting since before the cut, recent, waiting");
     }
 }

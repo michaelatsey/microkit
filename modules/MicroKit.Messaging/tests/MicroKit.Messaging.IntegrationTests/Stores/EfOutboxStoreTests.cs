@@ -25,6 +25,9 @@ public sealed class EfOutboxStoreTests
         return (conn, ctx);
     }
 
+    private static TestMessagingDbContext SecondContext(SqliteConnection conn)
+        => new(new DbContextOptionsBuilder<TestMessagingDbContext>().UseSqlite(conn).Options);
+
     private static EfOutboxStore<TestMessagingDbContext> Store(
         TestMessagingDbContext ctx, DateTimeOffset? now = null)
         => new(ctx, new FakeTimeProvider(now ?? Now));
@@ -279,6 +282,35 @@ public sealed class EfOutboxStoreTests
             "the trailing column must be the claim's sort key, and the claim orders on the " +
             "staging time so a backdated event cannot jump the queue");
     }
+
+    /// <summary>
+    /// A converter that maps but does not round-trip passes every metadata assertion above. Kept beside the
+    /// store conformance, which reads null and empty headers alike: a local row's null headers read back null.
+    /// </summary>
+    [Fact]
+    public Task BothEndpoints_RoundTripThroughTheDatabase()
+        => Task.Run(async () =>
+        {
+            var (conn, ctx) = CreateIsolatedDb();
+            await using var _ = conn;
+            await using var __ = ctx;
+
+            ctx.OutboxMessages.Add(BuildOutboxMessage());
+            ctx.OutboxMessages.Add(BuildOutboxMessage(
+                endpoint: null,
+                contractName: "saasbtp.safety.constat-recorded.v1"));
+            await ctx.SaveChangesAsync();
+
+            await using var probe = SecondContext(conn);
+            var rows = await probe.OutboxMessages.AsNoTracking().ToListAsync();
+
+            var local = rows.Single(m => m.Endpoint == OutboxMessage.LocalEndpoint);
+            local.ContractName.ShouldBeNull();
+            local.Headers.ShouldBeNull();
+
+            var contract = rows.Single(m => m.Endpoint == null);
+            contract.ContractName.ShouldBe("saasbtp.safety.constat-recorded.v1");
+        });
 
     /// <summary>
     /// The replay key is gone (#188 D5): the outbox table carries no unique index beside its

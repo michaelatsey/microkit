@@ -59,7 +59,7 @@ internal static class OutboxScenarios
             StaleTokenAsync);
         yield return StoreScenario.Create(
             "OutboxSettlement_ReportsOnlyTheRowsItWrote",
-            "ApplyOutcomesAsync returns the rows it actually wrote: a row reclaimed by another claim is not counted.",
+            "ApplyOutcomesAsync returns the rows it actually wrote: a row reclaimed by another claim, or one its claim has released, is neither written nor counted.",
             PartialAsync);
         yield return StoreScenario.Create(
             "OutboxSettlement_ASettledRowIsNotClaimedAgainAfterItsLease",
@@ -79,7 +79,7 @@ internal static class OutboxScenarios
             DeadLetteredAsync);
         yield return StoreScenario.Create(
             "OutboxRetention_DeletesOnlyPublishedRowsOlderThanTheCut_ForTheTenantAsked",
-            "DeleteProcessedAsync deletes only published rows processed before the cut, of the tenant named or of every tenant for null, and never an unpublished row.",
+            "DeleteProcessedAsync deletes only published rows processed before the cut, of the tenant named or of every tenant for null, and never an unpublished row — one created before the cut, or dead-lettered before it and requeued, included.",
             RetentionAsync);
     }
 
@@ -522,6 +522,23 @@ internal static class OutboxScenarios
                 "the newer row published, the older still held by the claim that took it over",
                 $"newer {rows[newer.Id].Status}, older {rows[older.Id].Status} under {rows[older.Id].ClaimToken}");
         }
+
+        // A row its claim released holds no claim: settling it again under that claim's token writes nothing.
+        var released = StoreRun.TransportRow("A", run.Now.AddSeconds(-1));
+        await run.EnlistAsync([released], ct: ct).ConfigureAwait(false);
+        var second = run.Host.Services.CreateAsyncScope();
+        await using (second.ConfigureAwait(false))
+        {
+            var store = run.Keyed<IOutboxProcessorStore>(second);
+            var claim = await store.ClaimBatchAsync(10, StoreRun.Lease, OutboxEndpoints.None, [], [], ct).ConfigureAwait(false);
+            run.Expect(claim.Count == 1 && claim.Messages[0].Id == released.Id, "the third row claimed alone, the older still held", $"{claim.Count} row(s)");
+            var releasedCount = await store.ApplyOutcomesAsync(claim.Token, [OutboxOutcome.Released(released.Id)], ct).ConfigureAwait(false);
+            var before = StoreRun.Fingerprint((await run.OutboxRowsAsync(ct: ct).ConfigureAwait(false))[released.Id]);
+            var again = await store.ApplyOutcomesAsync(claim.Token, [OutboxOutcome.Published(released.Id)], ct).ConfigureAwait(false);
+            run.Expect(releasedCount == 1 && again == 0, "a settlement under the token of the claim that released its row writes nothing", $"released {releasedCount}, then {again} written");
+            var after = StoreRun.Fingerprint((await run.OutboxRowsAsync(ct: ct).ConfigureAwait(false))[released.Id]);
+            run.Expect(after == before, $"the released row not written: {before}", after);
+        }
     }
 
     private static async Task SettledNotReclaimedAsync(StoreRun run, CancellationToken ct)
@@ -659,9 +676,23 @@ internal static class OutboxScenarios
         }
 
         await run.SeedSettledOutboxAsync(deadOld, static m => OutboxOutcome.DeadLetter(m.Id, 5, "poison"), ct: ct).ConfigureAwait(false);
+
+        // Unpublished rows that look old: one created before the cut and never claimed, one dead-lettered before the
+        // cut — its processing time then — and requeued since.
+        var pendingOld = StoreRun.TransportRow("A", run.Now.AddSeconds(-1));
+        var requeuedOld = StoreRun.TransportRow("A", run.Now.AddSeconds(-1));
+        await run.SeedSettledOutboxAsync(requeuedOld, static m => OutboxOutcome.DeadLetter(m.Id, 5, "poison"), ct: ct).ConfigureAwait(false);
         run.Time.Advance(TimeSpan.FromDays(29));
         var recent = StoreRun.TransportRow(null, run.Now.AddSeconds(-2));
         await run.SeedSettledOutboxAsync(recent, static m => OutboxOutcome.Published(m.Id), ct: ct).ConfigureAwait(false);
+        await run.EnlistAsync([pendingOld], ct: ct).ConfigureAwait(false);
+        var admin = run.Host.Services.CreateAsyncScope();
+        await using (admin.ConfigureAwait(false))
+        {
+            var requeued = await run.Keyed<IOutboxAdminStore>(admin).RequeueAsync(requeuedOld.Id, ct).ConfigureAwait(false);
+            run.Expect(requeued, "the old dead-lettered row requeued, pending again", $"{requeued}");
+        }
+
         var pending = StoreRun.TransportRow(null, run.Now.AddSeconds(-1));
         await run.EnlistAsync([pending], ct: ct).ConfigureAwait(false);
         run.Time.Advance(TimeSpan.FromDays(1));
@@ -677,6 +708,6 @@ internal static class OutboxScenarios
         }
 
         run.Expect(ofA == 1 && ofEvery == 2, "tenant A's old published row, then every other tenant's", $"{ofA} for A, then {ofEvery} for every tenant");
-        run.ExpectSame([deadOld.Id, recent.Id, pending.Id], (await run.OutboxRowsAsync(ct: ct).ConfigureAwait(false)).Keys, "the rows retention keeps: dead-lettered, recent, pending");
+        run.ExpectSame([deadOld.Id, pendingOld.Id, requeuedOld.Id, recent.Id, pending.Id], (await run.OutboxRowsAsync(ct: ct).ConfigureAwait(false)).Keys, "the rows retention keeps: dead-lettered, created before the cut and never claimed, dead-lettered before it and requeued, recent, pending");
     }
 }
