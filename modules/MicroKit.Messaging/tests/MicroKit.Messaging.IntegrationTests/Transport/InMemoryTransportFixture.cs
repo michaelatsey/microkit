@@ -133,6 +133,10 @@ internal sealed class BridgeState(IEnvelopeReceiver receiver, InMemoryBroker bro
     private readonly ConcurrentDictionary<string, TaskCompletionSource> _probes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> _receiving = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _armed = new(StringComparer.Ordinal);
+    private readonly ConcurrentQueue<(string Id, ReceiveDisposition Answer, bool Stopping)> _answers = new();
+
+    /// <summary>Every answer of the receiver, in order, and whether the loop's token was cancelled when it came.</summary>
+    public IReadOnlyCollection<(string Id, ReceiveDisposition Answer, bool Stopping)> Answers => _answers;
 
     public InMemoryBroker Broker => broker;
 
@@ -181,6 +185,7 @@ internal sealed class BridgeState(IEnvelopeReceiver receiver, InMemoryBroker bro
         {
             answer = await receiver.ReceiveAsync(envelope, ct).ConfigureAwait(false);
             _lastAnswer[id] = answer.Disposition;
+            _answers.Enqueue((id, answer.Disposition, ct.IsCancellationRequested));
         }
         finally
         {
@@ -286,6 +291,9 @@ internal sealed class BridgeState(IEnvelopeReceiver receiver, InMemoryBroker bro
 internal sealed class InMemoryTransportHost(IHost host, BridgeState state, IMessageTransport transport) : IMessageTransportTestHost
 {
     private bool _consuming;
+
+    /// <summary>What the fixture records of the loop: a decorating fixture's tests read it.</summary>
+    internal BridgeState State => state;
 
     public IMessageTransport Transport => transport;
 

@@ -303,6 +303,26 @@ public sealed class EfOutboxStoreTests
             logger.Thrown.ShouldBe(1, "the control: the unsaved row was reported, and the provider threw");
         });
 
+    /// <summary>
+    /// The other end-of-scope report: a row discarded with the tracker (4001), through the same throwing provider —
+    /// a handler that published and then threw — and the disposal still does not throw.
+    /// </summary>
+    [Fact]
+    public Task Dispose_WhenTheLoggingProviderThrowsReportingADiscardedRow_DoesNotThrow()
+        => Task.Run(async () =>
+        {
+            var (conn, ctx) = CreateIsolatedDb();
+            await using var _ = conn;
+            await using var __ = ctx;
+            var logger = new ThrowingStoreLogger();
+            var store = new EfOutboxStore<TestMessagingDbContext>(ctx, new FakeTimeProvider(Now), logger);
+            await store.AddAsync(BuildOutboxMessage());
+            ctx.ChangeTracker.Clear();
+
+            Should.NotThrow(store.Dispose);
+            logger.Thrown.ShouldBe(1, "the control: the discarded row was reported, and the provider threw");
+        });
+
     private sealed class ThrowingStoreLogger : ILogger<EfOutboxStore<TestMessagingDbContext>>
     {
         public int Thrown { get; private set; }

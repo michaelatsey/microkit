@@ -64,10 +64,22 @@ internal sealed class TransportRun : IAsyncDisposable
         Exception? failed = null;
         try
         {
-            await body(run, ct).ConfigureAwait(false);
+            // A script's fault is the report whether or not the body then passed: the Redeliver the receiver answered
+            // for it changes what the transport does next, so a body that fails after it blames the transport for
+            // what the suite caused. The body's own failure is kept beside it.
+            Exception? bodyFailed = null;
+            try
+            {
+                await body(run, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (receiver.ScriptFault is not null)
+            {
+                bodyFailed = ex;
+            }
+
             if (receiver.ScriptFault is { } fault)
             {
-                throw run.Fail("the suite's receiver ran its script", $"{fault.GetType().Name}: {fault.Message}", fault);
+                throw run.ScriptFailed(fault, bodyFailed);
             }
         }
         catch (Exception ex)
@@ -94,7 +106,9 @@ internal sealed class TransportRun : IAsyncDisposable
 
         // The host is disposed first, which stops its loop: a held delivery then answers Unsettled because the host
         // stops — the only time a receiver may. The scripts are released only if that stop outlasts the deadline, and
-        // the receiver is disposed last, so a delivery during the stop still finds it usable.
+        // the receiver is disposed last, so a delivery during the stop still finds it usable. Once released, the
+        // disposal has one more deadline, on a monotonic clock: a host that never stops fails the run, naming what
+        // was still pending, rather than hanging it.
         try
         {
             using var bound = new CancellationTokenSource();
@@ -105,7 +119,17 @@ internal sealed class TransportRun : IAsyncDisposable
             }
 
             await bound.CancelAsync().ConfigureAwait(false);
-            await disposing.ConfigureAwait(false);
+            try
+            {
+                await disposing.WaitAsync(Deadline).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                throw Fail(
+                    "disposing the host stops its consume loop",
+                    $"the host's disposal still pending {Deadline.TotalSeconds:F0} s after the suite released its scripts, " +
+                    $"{2 * Deadline.TotalSeconds:F0} s after it began; deliveries still in the receiver: {Receiver.Outstanding()}");
+            }
         }
         finally
         {
@@ -117,6 +141,19 @@ internal sealed class TransportRun : IAsyncDisposable
 
     public ConformanceException Fail(string expected, string observed, Exception? inner = null)
         => _scenario.Failure(expected, observed, inner);
+
+    /// <summary>
+    /// The failure a script's <paramref name="fault"/> makes: the fault is the inner exception, and the body's own
+    /// failure after it, if any, is named and kept beside it.
+    /// </summary>
+    private ConformanceException ScriptFailed(Exception fault, Exception? bodyFailed)
+        => bodyFailed is null
+            ? Fail("the suite's receiver ran its script", $"{fault.GetType().Name}: {fault.Message}", fault)
+            : Fail(
+                "the suite's receiver ran its script",
+                $"{fault.GetType().Name}: {fault.Message}; the scenario then failed, after the Redeliver the receiver " +
+                $"answered for it: {bodyFailed.GetType().Name}: {bodyFailed.Message}",
+                new AggregateException(fault, bodyFailed));
 
     public void Expect(bool holds, string expected, string observed)
     {
@@ -253,6 +290,17 @@ internal sealed class ScenarioReceiver : IEnvelopeReceiver, IDisposable
     public int EntriesOf(string messageId) => _entries.GetValueOrDefault(messageId);
 
     public int ReturnsOf(string messageId) => _returns.GetValueOrDefault(messageId);
+
+    /// <summary>The deliveries entered and not yet returned, per message: "none" when there is none.</summary>
+    public string Outstanding()
+    {
+        var held = _entries
+            .Select(e => (Id: e.Key, Count: e.Value - ReturnsOf(e.Key)))
+            .Where(static e => e.Count > 0)
+            .Select(static e => $"{e.Id} ({e.Count})")
+            .ToList();
+        return held.Count == 0 ? "none" : string.Join(", ", held);
+    }
 
     public async ValueTask<EnvelopeReceiveResult> ReceiveAsync(MessageEnvelope envelope, CancellationToken ct = default)
     {

@@ -381,23 +381,64 @@ internal sealed class EfInboxStore<TContext>(
 
     /// <inheritdoc/>
     /// <remarks>
+    /// <para>
     /// Both disposal forms, with the same logic: the container calls <see cref="Dispose"/> for a
     /// scope disposed synchronously, and throws for a service that is only
     /// <see cref="IAsyncDisposable"/>. An attempt's transaction not committed is rolled back with it.
+    /// </para>
+    /// <para>
+    /// <b>That disposal never throws</b> (#135). It runs while the attempt's scope ends, where an exception
+    /// would replace the handler's own as the attempt's outcome: EF Core logs it through the host's logging, and
+    /// a logging provider that throws there must not turn a permanent failure into a transient one, or a host
+    /// stop into a counted attempt. Swallowing is safe: a committed attempt has nothing left to roll back, and an
+    /// uncommitted one committed nothing — the rollback is done by that disposal or, at worst, by the connection's
+    /// close when the context is disposed, and a real rollback failure on a broken connection shows on the next
+    /// database operation. Nothing else is disposed on a fault: EF Core disposes the ADO.NET transaction before it
+    /// logs the disposal, so a fault of that log leaves nothing underneath to dispose. No log event of its own:
+    /// the fault may be the logger's.
+    /// </para>
     /// </remarks>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Design", "CA1031:Do not catch general exception types",
+        Justification = "The disposal of an attempt's transaction must not escape the scope's end and replace the attempt's outcome.")]
     public void Dispose()
     {
         var transaction = DiscardUncommitted();
-        transaction?.Dispose();
+        if (transaction is null)
+        {
+            return;
+        }
+
+        try
+        {
+            transaction.Dispose();
+        }
+        catch (Exception)
+        {
+            // Swallowed: see the remarks.
+        }
     }
 
     /// <inheritdoc/>
+    /// <remarks>The same logic as <see cref="Dispose"/>, and its disposal never throws either.</remarks>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Design", "CA1031:Do not catch general exception types",
+        Justification = "The disposal of an attempt's transaction must not escape the scope's end and replace the attempt's outcome.")]
     public async ValueTask DisposeAsync()
     {
         var transaction = DiscardUncommitted();
-        if (transaction is not null)
+        if (transaction is null)
+        {
+            return;
+        }
+
+        try
         {
             await transaction.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Swallowed: see Dispose's remarks.
         }
     }
 

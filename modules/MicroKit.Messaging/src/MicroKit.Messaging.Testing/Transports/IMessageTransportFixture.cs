@@ -82,8 +82,9 @@ public interface IMessageTransportTestHost : IAsyncDisposable
     /// The scenario is only as strong as this value: declare the budget the endpoint really runs with. One below it
     /// lets a transport that counts pauses finish its pauses before its limit. A transport with no limit on
     /// redeliveries declares any value in the range: it never dead-letters for attempts, and passes.
-    /// The suite moves its clock one second per 20 ms poll through each pause, under a deadline of 10 s per delivery:
-    /// configure the endpoint's pause under 5 minutes of the suite's clock for the run.
+    /// The suite moves its clock one second per 20 ms poll through each pause, under a deadline of 10 s per delivery —
+    /// some 500 seconds of the suite's clock on an idle machine, half of that on a loaded one: configure the
+    /// endpoint's pause under 2 minutes of the suite's clock for the run.
     /// </remarks>
     int DeliveryBudget { get; }
 

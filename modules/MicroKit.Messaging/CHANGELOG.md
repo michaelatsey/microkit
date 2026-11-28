@@ -25,8 +25,12 @@
   returning only once the broker holds the message, a message sent before the loop starts delivered once
   it does. A provider implements `IMessageTransportFixture` (`CreateHostAsync` →
   `IMessageTransportTestHost`, reporting a `BrokerObservation` per message) over the
-  `MessageTransportTestContext` the suite hands it; the endpoint runs one delivery in flight. The
-  capability is `TransportCapabilities.FaultAfterSettlement`.
+  `MessageTransportTestContext` the suite hands it; the endpoint runs one delivery in flight, and declares a
+  `DeliveryBudget` between 1 and 100. The capability is `TransportCapabilities.FaultAfterSettlement`. The
+  suite's receiver never throws: a fault of a scenario's own script, such as an observation the provider
+  failed, is answered `Redeliver` and is the scenario's failure, whether or not its body then passed.
+  Teardown stops the host before it releases the scripts, and a host whose disposal never ends fails the
+  run, naming what was still pending. A `ConformanceCapability` needs a name.
 - The EF Core store passes the store conformance on PostgreSQL under four variants — default,
   `UseRelationalNulls()`, `EnableRetryOnFailure()`, `NoTracking` — and on SQLite, where the lease lost
   mid-attempt is not run (`ConcurrentWriteTransactions` declared missing). The in-memory transport passes
@@ -44,11 +48,18 @@
   log through a logger that cannot throw, so `IEnvelopeReceiver.ReceiveAsync` keeps its promise that every
   outcome is a disposition; and `InMemoryTransportWorker` and the local queue's `LocalQueueWorker` leave a
   delivery the host stop interrupted unsettled, whatever escaped (case 2 of #135's 2026-11-10 comment).
-- **`EfOutboxStore`'s end-of-scope report no longer decides an attempt's outcome.** The unsaved and discarded
-  enlistment logs (4000, 4001) run as an attempt's scope ends; a logging provider that threw there replaced the
-  handler's own exception — a permanent failure retried as transient, a host stop counted as a failed attempt.
-  They now swallow the provider's fault. `LocalQueueWorker` also reports (3013) the fault that escapes a
-  delivery the host stop interrupted, as the in-memory transport's loop does.
+- **A logger can no longer decide an attempt's outcome as the attempt's scope ends, in either EF store.** Two
+  logs run there, and a logging provider that threw in either replaced the handler's own exception: a permanent
+  failure was retried as transient, and a retry the host stop interrupted was counted as a failed attempt.
+  - `EfOutboxStore`'s unsaved and discarded enlistment logs (4000, 4001) now swallow the provider's fault.
+  - `EfInboxStore`'s disposal of the attempt's transaction, which EF Core logs on
+    `Microsoft.EntityFrameworkCore.Database.Transaction`, can no longer throw either, and it logs nothing of its
+    own.
+
+  A log after the commit leaves the outcome right: the attempt's row is read, and the attempt is not replayed. A
+  log EF Core writes before the commit still fails that attempt, as any fault of its operation does: it is rolled
+  back and retried. `LocalQueueWorker` also reports (3013) the fault that escapes a delivery the host stop
+  interrupted, as the in-memory transport's loop does.
 
 ## [Unreleased] — the inbox back-off is held per consumer and tenant (#210)
 

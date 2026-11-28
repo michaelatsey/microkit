@@ -19,6 +19,11 @@ public sealed record ConformanceVariant(string Name, string Description)
 /// <param name="Description">What the capability is.</param>
 public sealed record ConformanceCapability(string Name, string Description)
 {
+    /// <summary>Stable: what a fixture declares missing.</summary>
+    public string Name { get; } = !string.IsNullOrWhiteSpace(Name)
+        ? Name
+        : throw new ArgumentException("A capability needs a name.", nameof(Name));
+
     /// <summary>Whether <paramref name="other"/> is the same capability: compared by <see cref="Name"/>, ordinally.</summary>
     /// <param name="other">The capability to compare with.</param>
     /// <returns><see langword="true"/> when both carry the same name, whatever their descriptions.</returns>

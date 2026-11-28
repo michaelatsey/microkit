@@ -153,7 +153,7 @@ public sealed class ReceivePathLoggingTests
         var reported = logger.Records.ShouldHaveSingleItem("the escaped fault is reported, as the in-memory loop reports it");
         reported.EventId.ShouldBe(3013);
         reported.Exception.ShouldBeOfType<InvalidOperationException>();
-        reported.Message.ShouldContain("requeued for the next host");
+        reported.Message.ShouldContain("requeued in memory, with no store behind it: it is lost when the process ends");
     }
 
     private static (MessageReceivePipeline Pipeline, HandlerProbe Probe, GuardHarness Guard, ThrowingLogger<MessageReceivePipeline> Logger) Build(bool withStore, int consumers = 1)

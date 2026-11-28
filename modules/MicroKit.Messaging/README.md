@@ -1116,7 +1116,8 @@ is a provider that fails the suite. The capabilities: `StoreCapabilities.Partiti
   attempt: such a transport dead-letters every message a dependency outage outlasts its budget for.
   Declare the budget the endpoint really runs with, between 1 and 100: the scenario is only as strong
   as that value. The suite moves its clock one second per 20 ms poll through each pause, under 10 s per
-  delivery: configure the endpoint's pause under 5 minutes of the suite's clock for the run.
+  delivery — some 500 s of the suite's clock on an idle machine, half that on a loaded one: configure
+  the endpoint's pause under 2 minutes of the suite's clock for the run.
 - **One delivery in flight.** Configure the consumed endpoint with prefetch 1 and one consumer for the
   run: `Consume_NothingIsSettledWhileTheReceiverIsOutstanding` queues two messages before the loop
   starts and fails a loop that takes the second while the receiver holds the first.

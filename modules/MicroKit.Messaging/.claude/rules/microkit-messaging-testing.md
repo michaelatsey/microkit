@@ -327,6 +327,10 @@ obligation throws `ConformanceException`, a missing capability returns `NotAppli
   commit signalled at enlistment) and `FaultyTransportTests` (six faults of the in-memory fixture). Each
   file also reports the other scenarios a double fails, and has a control: the undecorated provider
   passes every applicable scenario the doubles fail.
+- **The suite's own run** is pinned through its public surface by `TransportRunTests`, over a decorated
+  in-memory fixture: a script's fault is the report, the receiver answering it `Redeliver`, even when the body
+  then fails; teardown stops the host before releasing the scripts; a host whose disposal never ends fails the
+  run; a `DeliveryBudget` outside 1–100 is refused; a capability needs a name.
 - **A scenario races with a gate** that opens once every racer has arrived; a provider exception during a
   race is the obligation's failure, with the provider's exception inside.
 - **Time moves only on the suite's `FakeTimeProvider`.** A scenario waits on a condition against a
