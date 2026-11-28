@@ -71,9 +71,11 @@ namespace MicroKit.Messaging.Spi;
 ///         compiles, and regardless of what its other tests show. It silently discards messages
 ///         this process never recorded.</item>
 /// </list>
-/// No conformance harness ships today because no provider exists to run one against; one written
-/// with nothing to exercise it would only be designed twice. Meet this obligation while writing the
-/// provider, not after an incident.
+/// The test ships: <c>MicroKit.Messaging.Testing</c>'s transport conformance
+/// (<c>MessageTransportConformance</c>, scenario <c>Consume_NothingIsSettledWhileTheReceiverIsOutstanding</c>,
+/// with the mapping of every <see cref="ReceiveDisposition"/>), which a provider runs against its own fixture
+/// and the client configuration it ships (#135). Meet this obligation while writing the provider, not after an
+/// incident.
 /// </para>
 /// <para>
 /// <b>The direction is the opposite of <see cref="IMessageTransport"/>, and that is the point.</b>

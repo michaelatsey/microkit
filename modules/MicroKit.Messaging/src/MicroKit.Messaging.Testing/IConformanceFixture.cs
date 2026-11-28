@@ -5,8 +5,8 @@ namespace MicroKit.Messaging.Testing;
 /// capabilities the provider lacks.
 /// </summary>
 /// <remarks>
-/// A provider implements a suite's fixture — <see cref="IMessageStoreFixture"/> — never this
-/// interface alone.
+/// A provider implements a suite's fixture — <see cref="IMessageStoreFixture"/> or
+/// <see cref="IMessageTransportFixture"/> — never this interface alone.
 /// </remarks>
 public interface IConformanceFixture
 {

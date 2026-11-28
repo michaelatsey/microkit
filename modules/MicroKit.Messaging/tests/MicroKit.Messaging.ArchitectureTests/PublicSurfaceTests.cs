@@ -235,6 +235,7 @@ public sealed class PublicSurfaceTests
         VisibleNamespacesIn(testing).ShouldBe(["MicroKit.Messaging.Testing"]);
         VisibleTypeNamesIn("MicroKit.Messaging.Testing", testing).ShouldBe(
             [
+                "BrokerObservation",
                 "ConformanceCapability",
                 "ConformanceException",
                 "ConformanceResult",
@@ -243,10 +244,15 @@ public sealed class PublicSurfaceTests
                 "IConformanceFixture",
                 "IMessageStoreFixture",
                 "IMessageStoreTestHost",
+                "IMessageTransportFixture",
+                "IMessageTransportTestHost",
                 "MessageStoreConformance",
                 "MessageStoreTestContext",
+                "MessageTransportConformance",
+                "MessageTransportTestContext",
                 "MissingCapability",
                 "StoreCapabilities",
+                "TransportCapabilities",
             ],
             "the conformance package exposes the suites, the fixtures a provider implements and the values " +
             "they exchange; the scenarios' runs and the commit-signal recorder are internal");

@@ -21,6 +21,8 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <!-- ILoggerProvider: the logging the transport conformance hands a host, which a scenario can make throw. -->
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <!-- FakeTimeProvider: the clock a suite hands the provider and moves itself. -->
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
   </ItemGroup>

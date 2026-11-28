@@ -1,0 +1,293 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using Microsoft.Extensions.Logging;
+
+namespace MicroKit.Messaging.Testing;
+
+/// <summary>One transport scenario's run: the host, the receiver it drives, the logging it can break, the clock.</summary>
+internal sealed class TransportRun : IAsyncDisposable
+{
+    internal static readonly DateTimeOffset Start = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+
+    /// <summary>How long a scenario waits for a condition before it fails, on a monotonic clock.</summary>
+    internal static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
+
+    private readonly ConformanceScenario<IMessageTransportFixture> _scenario;
+
+    private TransportRun(
+        ConformanceScenario<IMessageTransportFixture> scenario,
+        MessageTransportTestContext context,
+        ScenarioReceiver receiver,
+        ArmableLoggerProvider logging,
+        IMessageTransportTestHost host)
+    {
+        _scenario = scenario;
+        Context = context;
+        Receiver = receiver;
+        Logging = logging;
+        Host = host;
+    }
+
+    public MessageTransportTestContext Context { get; }
+
+    public ScenarioReceiver Receiver { get; }
+
+    public ArmableLoggerProvider Logging { get; }
+
+    public IMessageTransportTestHost Host { get; }
+
+    public FakeTimeProvider Time => Context.Time;
+
+    public static async Task RunAsync(
+        IMessageTransportFixture fixture,
+        ConformanceVariant variant,
+        ConformanceScenario<IMessageTransportFixture> scenario,
+        Func<TransportRun, CancellationToken, Task> body,
+        CancellationToken ct = default)
+    {
+        var receiver = new ScenarioReceiver();
+        var logging = new ArmableLoggerProvider();
+        var context = new MessageTransportTestContext(variant, new FakeTimeProvider(Start), receiver, logging);
+        IMessageTransportTestHost host;
+        try
+        {
+            host = await fixture.CreateHostAsync(context, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            receiver.Dispose();
+            logging.Dispose();
+            throw;
+        }
+
+        var run = new TransportRun(scenario, context, receiver, logging, host);
+        Exception? failed = null;
+        try
+        {
+            await body(run, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            failed = ex;
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                await run.DisposeAsync().ConfigureAwait(false);
+            }
+            catch when (failed is not null)
+            {
+                // The scenario's own failure is the report: a host that also fails to stop does not replace it.
+            }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Logging.Disarm();
+
+        // Released first, so no script outlives the run; disposed last, so a delivery during the stop still finds
+        // the receiver usable — a receiver never throws.
+        Receiver.Release();
+        try
+        {
+            await Host.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            Receiver.Dispose();
+            Logging.Dispose();
+        }
+    }
+
+    public ConformanceException Fail(string expected, string observed, Exception? inner = null)
+        => _scenario.Failure(expected, observed, inner);
+
+    public void Expect(bool holds, string expected, string observed)
+    {
+        if (!holds)
+        {
+            throw Fail(expected, observed);
+        }
+    }
+
+    /// <summary>A message for the consumed endpoint.</summary>
+    public MessageEnvelope Envelope() => new()
+    {
+        Id = Guid.NewGuid().ToString(),
+        Source = "microkit.conformance",
+        Type = Context.ContractName,
+        Time = Time.GetUtcNow(),
+        DataContentType = "application/json",
+        Body = "{}"u8.ToArray(),
+    };
+
+    /// <summary>
+    /// Observes <paramref name="messageId"/> until <paramref name="settled"/> holds, each observation bounded, against
+    /// the deadline: the last observation, or the obligation's failure naming it.
+    /// </summary>
+    public async Task<BrokerObservation> ObservedAsync(
+        string messageId, Func<BrokerObservation, bool> settled, string what, CancellationToken ct = default)
+    {
+        var started = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            var observed = await ObserveOnceAsync(messageId, what, ct).ConfigureAwait(false);
+            if (settled(observed))
+            {
+                return observed;
+            }
+
+            if (Stopwatch.GetElapsedTime(started) > Deadline)
+            {
+                throw Fail(what, $"{observed}, still, after {Deadline.TotalSeconds:F0} s");
+            }
+
+            await Task.Delay(20, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>One observation, bounded by the deadline.</summary>
+    public async Task<BrokerObservation> ObserveOnceAsync(string messageId, string what, CancellationToken ct = default)
+    {
+        try
+        {
+            return await Host.ObserveAsync(messageId, ct).AsTask().WaitAsync(Deadline, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            throw Fail(what, $"the broker side of {messageId} could not be observed within {Deadline.TotalSeconds:F0} s");
+        }
+    }
+
+    /// <summary>Waits for <paramref name="task"/>, on a monotonic deadline; its absence is the obligation's failure.</summary>
+    public async Task WaitAsync(Task task, string what, CancellationToken ct = default)
+    {
+        try
+        {
+            await task.WaitAsync(Deadline, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            throw Fail(what, $"not within {Deadline.TotalSeconds:F0} s");
+        }
+    }
+
+    /// <summary>
+    /// Waits until the receiver has been entered <paramref name="deliveries"/> times for <paramref name="messageId"/>,
+    /// running <paramref name="between"/> between checks — moving the clock through a pause, say.
+    /// </summary>
+    public async Task DeliveredAsync(string messageId, int deliveries, string what, Action? between = null, CancellationToken ct = default)
+    {
+        var started = Stopwatch.GetTimestamp();
+        while (Receiver.EntriesOf(messageId) < deliveries)
+        {
+            if (Stopwatch.GetElapsedTime(started) > Deadline)
+            {
+                throw Fail(what, $"{Receiver.EntriesOf(messageId)} delivery(ies) within {Deadline.TotalSeconds:F0} s");
+            }
+
+            between?.Invoke();
+            await Task.Delay(20, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Waits until the receiver has returned <paramref name="returns"/> times for <paramref name="messageId"/>.</summary>
+    public async Task ReturnedAsync(string messageId, int returns, string what, CancellationToken ct = default)
+    {
+        var started = Stopwatch.GetTimestamp();
+        while (Receiver.ReturnsOf(messageId) < returns)
+        {
+            if (Stopwatch.GetElapsedTime(started) > Deadline)
+            {
+                throw Fail(what, $"{Receiver.ReturnsOf(messageId)} return(s) within {Deadline.TotalSeconds:F0} s");
+            }
+
+            await Task.Delay(20, ct).ConfigureAwait(false);
+        }
+    }
+}
+
+/// <summary>
+/// The <see cref="IEnvelopeReceiver"/> a transport scenario controls: it answers each delivery with its script, and
+/// counts the deliveries and the returns per message.
+/// </summary>
+internal sealed class ScenarioReceiver : IEnvelopeReceiver, IDisposable
+{
+    private readonly ConcurrentDictionary<string, int> _entries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, int> _returns = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _released = new();
+
+    /// <summary>
+    /// The answer to a delivery: the envelope, its delivery number (1 for the first), the loop's token, and a
+    /// token cancelled when the run ends, so no script outlives it.
+    /// </summary>
+    public Func<MessageEnvelope, int, CancellationToken, CancellationToken, Task<EnvelopeReceiveResult>> Script { get; set; }
+        = static (_, _, _, _) => Task.FromResult(EnvelopeReceiveResult.Acknowledged);
+
+    public int EntriesOf(string messageId) => _entries.GetValueOrDefault(messageId);
+
+    public int ReturnsOf(string messageId) => _returns.GetValueOrDefault(messageId);
+
+    public async ValueTask<EnvelopeReceiveResult> ReceiveAsync(MessageEnvelope envelope, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(envelope);
+        var delivery = _entries.AddOrUpdate(envelope.Id, 1, static (_, n) => n + 1);
+        try
+        {
+            return await Script(envelope, delivery, ct, _released.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _returns.AddOrUpdate(envelope.Id, 1, static (_, n) => n + 1);
+        }
+    }
+
+    /// <summary>Releases every script still waiting, so none outlives the run.</summary>
+    public void Release() => _released.Cancel();
+
+    public void Dispose() => _released.Dispose();
+}
+
+/// <summary>
+/// A logging provider whose loggers throw while it is armed — every one but the generic host's own: its
+/// <c>StopAsync</c> is the stop the scenario drives, and a host whose lifetime logger throws fails the stop itself,
+/// whatever the transport does.
+/// </summary>
+internal sealed class ArmableLoggerProvider : ILoggerProvider
+{
+    private volatile bool _armed;
+
+    public void Arm() => _armed = true;
+
+    public void Disarm() => _armed = false;
+
+    public ILogger CreateLogger(string categoryName) => new ArmableLogger(this, Spared(categoryName));
+
+    private static bool Spared(string category)
+        => category.StartsWith("Microsoft.Extensions.Hosting", StringComparison.Ordinal)
+            || category.StartsWith("Microsoft.Hosting.Lifetime", StringComparison.Ordinal);
+
+    public void Dispose()
+    {
+    }
+
+    private sealed class ArmableLogger(ArmableLoggerProvider provider, bool spared) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull
+            => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (provider._armed && !spared)
+            {
+                throw new InvalidOperationException("The logging provider throws: armed by the conformance scenario.");
+            }
+        }
+    }
+}

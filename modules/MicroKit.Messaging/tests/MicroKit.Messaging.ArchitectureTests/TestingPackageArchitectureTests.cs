@@ -14,6 +14,7 @@ public sealed class TestingPackageArchitectureTests
         "MicroKit.Messaging.Abstractions",
         "MicroKit.Messaging",
         "Microsoft.Extensions.DependencyInjection.Abstractions",
+        "Microsoft.Extensions.Logging.Abstractions",
         "Microsoft.Extensions.TimeProvider.Testing",
     ];
 
@@ -22,7 +23,7 @@ public sealed class TestingPackageArchitectureTests
     /// framework, no assertion library, no mocking library and no EF Core with it.
     /// </summary>
     [Fact]
-    public void Testing_ReferencesOnlyTheModuleTheDIAbstractionsAndTheFakeClock()
+    public void Testing_ReferencesOnlyTheModuleTheDIAndLoggingAbstractionsAndTheFakeClock()
     {
         var referenced = ReferencesOf(TestingAssembly);
 
@@ -34,7 +35,7 @@ public sealed class TestingPackageArchitectureTests
             .Where(static name => !Allowed.Contains(name, StringComparer.Ordinal))
             .ToList();
         unexpected.ShouldBeEmpty(
-            "MicroKit.Messaging.Testing references the module, the DI abstractions and the fake " +
+            "MicroKit.Messaging.Testing references the module, the DI and logging abstractions and the fake " +
             "clock only: no xunit*, NUnit*, MSTest*, Shouldly, NSubstitute or Microsoft.EntityFrameworkCore*");
     }
 
@@ -43,13 +44,13 @@ public sealed class TestingPackageArchitectureTests
     /// leaves no trace in the assembly, and still ships as a NuGet dependency.
     /// </summary>
     [Fact]
-    public void Testing_DeclaresOnlyTheModuleTheDIAbstractionsAndTheFakeClock()
+    public void Testing_DeclaresOnlyTheModuleTheDIAndLoggingAbstractionsAndTheFakeClock()
     {
         var project = System.Xml.Linq.XDocument.Load(TestingProjectFile());
         var packages = project.Descendants("PackageReference").Select(static e => (string)e.Attribute("Include")!).Order(StringComparer.Ordinal).ToList();
         var projects = project.Descendants("ProjectReference").Select(static e => Path.GetFileNameWithoutExtension((string)e.Attribute("Include")!)).Order(StringComparer.Ordinal).ToList();
 
-        packages.ShouldBe(["Microsoft.Extensions.DependencyInjection.Abstractions", "Microsoft.Extensions.TimeProvider.Testing"]);
+        packages.ShouldBe(["Microsoft.Extensions.DependencyInjection.Abstractions", "Microsoft.Extensions.Logging.Abstractions", "Microsoft.Extensions.TimeProvider.Testing"]);
         projects.ShouldBe(["MicroKit.Messaging", "MicroKit.Messaging.Abstractions"]);
     }
 
