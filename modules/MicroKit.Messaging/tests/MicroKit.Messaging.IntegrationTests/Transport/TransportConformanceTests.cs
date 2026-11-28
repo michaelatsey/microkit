@@ -171,12 +171,27 @@ public sealed class FaultyTransportTests(ITestOutputHelper output)
     [Fact]
     public async Task TheInMemoryTransport_PassesEveryApplicableScenarioTheDoublesFail()
     {
-        // The control: the same fixture, no fault. A double's failure is its own, not the fixture's.
+        // The control: the same fixture, no fault. A double's failure is its own, not the fixture's. Every scenario a
+        // double fails passes here, except those needing a capability the plain fixture declares missing: they have
+        // no control in this module (FaultAfterSettlement; #134's broker fixture is the first to run them), and are
+        // pinned by name.
         var fixture = new InMemoryTransportFixture();
+        var notApplicable = new List<string>();
         foreach (var name in All.SelectMany(ScenariosOf).Distinct())
         {
-            var result = await RunBoundedAsync(MessageTransportConformance.Get(name), fixture);
-            (result.IsPassed || result.NotApplicable is not null).ShouldBeTrue(name);
+            var scenario = MessageTransportConformance.Get(name);
+            var result = await RunBoundedAsync(scenario, fixture);
+            if (scenario.Requires.Any(r => fixture.MissingCapabilities.Any(m => m.Capability == r)))
+            {
+                result.NotApplicable.ShouldNotBeNull(name);
+                notApplicable.Add(name);
+            }
+            else
+            {
+                result.IsPassed.ShouldBeTrue(name);
+            }
         }
+
+        notApplicable.ShouldBe(["Consume_ADeliveryIsSettledAtMostOnce_EvenWhenAStepAfterTheSettlementThrows"]);
     }
 }

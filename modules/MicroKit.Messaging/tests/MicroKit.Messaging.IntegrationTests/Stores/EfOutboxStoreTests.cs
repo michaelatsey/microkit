@@ -1,4 +1,5 @@
 using MicroKit.Messaging.Options;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
 namespace MicroKit.Messaging.IntegrationTests.Stores;
@@ -281,6 +282,40 @@ public sealed class EfOutboxStoreTests
             ],
             "the trailing column must be the claim's sort key, and the claim orders on the " +
             "staging time so a backdated event cannot jump the queue");
+    }
+
+    /// <summary>
+    /// The end of an attempt's scope reports an unsaved row (4000) through a logging provider that throws, and the
+    /// disposal still does not throw: an exception there would replace the handler's own as the attempt's outcome.
+    /// </summary>
+    [Fact]
+    public Task Dispose_WhenTheLoggingProviderThrows_DoesNotThrow()
+        => Task.Run(async () =>
+        {
+            var (conn, ctx) = CreateIsolatedDb();
+            await using var _ = conn;
+            await using var __ = ctx;
+            var logger = new ThrowingStoreLogger();
+            var store = new EfOutboxStore<TestMessagingDbContext>(ctx, new FakeTimeProvider(Now), logger);
+            await store.AddAsync(BuildOutboxMessage());
+
+            Should.NotThrow(store.Dispose);
+            logger.Thrown.ShouldBe(1, "the control: the unsaved row was reported, and the provider threw");
+        });
+
+    private sealed class ThrowingStoreLogger : ILogger<EfOutboxStore<TestMessagingDbContext>>
+    {
+        public int Thrown { get; private set; }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            Thrown++;
+            throw new InvalidOperationException("the logging provider is down");
+        }
     }
 
     /// <summary>

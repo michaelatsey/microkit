@@ -19,6 +19,15 @@ public sealed record ConformanceVariant(string Name, string Description)
 /// <param name="Description">What the capability is.</param>
 public sealed record ConformanceCapability(string Name, string Description)
 {
+    /// <summary>Whether <paramref name="other"/> is the same capability: compared by <see cref="Name"/>, ordinally.</summary>
+    /// <param name="other">The capability to compare with.</param>
+    /// <returns><see langword="true"/> when both carry the same name, whatever their descriptions.</returns>
+    public bool Equals(ConformanceCapability? other)
+        => other is not null && string.Equals(Name, other.Name, StringComparison.Ordinal);
+
+    /// <inheritdoc />
+    public override int GetHashCode() => StringComparer.Ordinal.GetHashCode(Name);
+
     /// <inheritdoc />
     public override string ToString() => Name;
 }

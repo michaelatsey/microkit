@@ -32,7 +32,10 @@ public interface IMessageTransportFixture : IConformanceFixture
     /// </summary>
     /// <param name="context">What the suite hands the fixture for this scenario.</param>
     /// <param name="ct">Cancels the build.</param>
-    /// <returns>The host; the suite disposes it when the scenario ends.</returns>
+    /// <returns>
+    /// The host; the suite disposes it when the scenario ends, and disposing it stops its consume loop as
+    /// <see cref="IMessageTransportTestHost.StopAsync"/> does, whether or not the scenario already stopped it.
+    /// </returns>
     ValueTask<IMessageTransportTestHost> CreateHostAsync(MessageTransportTestContext context, CancellationToken ct = default);
 }
 
@@ -72,13 +75,15 @@ public interface IMessageTransportTestHost : IAsyncDisposable
 
     /// <summary>
     /// The endpoint's delivery budget: how many failed delivery attempts — a <see cref="ReceiveDisposition.Redeliver"/>
-    /// each — the transport makes before it dead-letters a message, between 1 and 1000. A scenario pauses one time
+    /// each — the transport makes before it dead-letters a message, between 1 and 100. A scenario pauses one time
     /// more than this, to prove a pause is not a delivery attempt.
     /// </summary>
     /// <remarks>
     /// The scenario is only as strong as this value: declare the budget the endpoint really runs with. One below it
     /// lets a transport that counts pauses finish its pauses before its limit. A transport with no limit on
     /// redeliveries declares any value in the range: it never dead-letters for attempts, and passes.
+    /// The suite moves its clock one second per 20 ms poll through each pause, under a deadline of 10 s per delivery:
+    /// configure the endpoint's pause under 5 minutes of the suite's clock for the run.
     /// </remarks>
     int DeliveryBudget { get; }
 

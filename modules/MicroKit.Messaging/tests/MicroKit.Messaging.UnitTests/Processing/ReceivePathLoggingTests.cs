@@ -137,7 +137,8 @@ public sealed class ReceivePathLoggingTests
         await stopping.CancelAsync();
         var queue = new MicroKit.Messaging.Local.LocalQueue();
         await using var root = new ServiceCollection().BuildServiceProvider();
-        var worker = new MicroKit.Messaging.Local.LocalQueueWorker(queue, root.GetRequiredService<IServiceScopeFactory>(), TimeProvider.System, NullLogger<MicroKit.Messaging.Local.LocalQueueWorker>.Instance);
+        var logger = new CapturingLogger<MicroKit.Messaging.Local.LocalQueueWorker>();
+        var worker = new MicroKit.Messaging.Local.LocalQueueWorker(queue, root.GetRequiredService<IServiceScopeFactory>(), TimeProvider.System, logger);
         var entry = new MicroKit.Messaging.Local.LocalEntry(OutboxFixtures.Message(), Consumer);
 
         var next = await worker.ProcessOneAsync(
@@ -149,6 +150,10 @@ public sealed class ReceivePathLoggingTests
         var held = queue.DequeueAsync(none.Token);
         held.IsCompleted.ShouldBeTrue("the entry is requeued");
         (await held).ShouldBe(entry);
+        var reported = logger.Records.ShouldHaveSingleItem("the escaped fault is reported, as the in-memory loop reports it");
+        reported.EventId.ShouldBe(3013);
+        reported.Exception.ShouldBeOfType<InvalidOperationException>();
+        reported.Message.ShouldContain("requeued for the next host");
     }
 
     private static (MessageReceivePipeline Pipeline, HandlerProbe Probe, GuardHarness Guard, ThrowingLogger<MessageReceivePipeline> Logger) Build(bool withStore, int consumers = 1)

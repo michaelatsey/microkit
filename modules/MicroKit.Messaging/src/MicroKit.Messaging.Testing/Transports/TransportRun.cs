@@ -65,6 +65,10 @@ internal sealed class TransportRun : IAsyncDisposable
         try
         {
             await body(run, ct).ConfigureAwait(false);
+            if (receiver.ScriptFault is { } fault)
+            {
+                throw run.Fail("the suite's receiver ran its script", $"{fault.GetType().Name}: {fault.Message}", fault);
+            }
         }
         catch (Exception ex)
         {
@@ -88,15 +92,24 @@ internal sealed class TransportRun : IAsyncDisposable
     {
         Logging.Disarm();
 
-        // Released first, so no script outlives the run; disposed last, so a delivery during the stop still finds
-        // the receiver usable — a receiver never throws.
-        Receiver.Release();
+        // The host is disposed first, which stops its loop: a held delivery then answers Unsettled because the host
+        // stops — the only time a receiver may. The scripts are released only if that stop outlasts the deadline, and
+        // the receiver is disposed last, so a delivery during the stop still finds it usable.
         try
         {
-            await Host.DisposeAsync().ConfigureAwait(false);
+            using var bound = new CancellationTokenSource();
+            var disposing = Host.DisposeAsync().AsTask();
+            if (await Task.WhenAny(disposing, Task.Delay(Deadline, bound.Token)).ConfigureAwait(false) != disposing)
+            {
+                Receiver.Release();
+            }
+
+            await bound.CancelAsync().ConfigureAwait(false);
+            await disposing.ConfigureAwait(false);
         }
         finally
         {
+            Receiver.Release();
             Receiver.Dispose();
             Logging.Dispose();
         }
@@ -227,6 +240,7 @@ internal sealed class ScenarioReceiver : IEnvelopeReceiver, IDisposable
 {
     private readonly ConcurrentDictionary<string, int> _entries = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> _returns = new(StringComparer.Ordinal);
+    private Exception? _scriptFault;
     private readonly CancellationTokenSource _released = new();
 
     /// <summary>
@@ -253,6 +267,13 @@ internal sealed class ScenarioReceiver : IEnvelopeReceiver, IDisposable
             // A receiver never throws: a script cancelled by the run's teardown or by the host's stop answers Unsettled.
             return EnvelopeReceiveResult.From(ReceiveDisposition.Unsettled, "the scenario's run is ending", ex);
         }
+        catch (Exception ex)
+        {
+            // Nor for a script's own fault — an observation the provider failed, say: it is recorded for the run to
+            // report, and the delivery is answered Redeliver, as a receiver answers a transient failure.
+            Interlocked.CompareExchange(ref _scriptFault, ex, null);
+            return EnvelopeReceiveResult.From(ReceiveDisposition.Redeliver, "the scenario's script failed", ex);
+        }
         finally
         {
             _returns.AddOrUpdate(envelope.Id, 1, static (_, n) => n + 1);
@@ -263,6 +284,9 @@ internal sealed class ScenarioReceiver : IEnvelopeReceiver, IDisposable
     public void Release() => _released.Cancel();
 
     public void Dispose() => _released.Dispose();
+
+    /// <summary>The first fault a script raised, or <see langword="null"/>.</summary>
+    public Exception? ScriptFault => Volatile.Read(ref _scriptFault);
 }
 
 /// <summary>

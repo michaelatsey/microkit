@@ -146,7 +146,7 @@ internal static class TransportScenarios
     }
 
     /// <summary>The largest delivery budget a fixture may declare: the scenario pauses one time more than it.</summary>
-    private const int MaxDeliveryBudget = 1000;
+    private const int MaxDeliveryBudget = 100;
 
     private static async Task PauseAndRedeliverAsync(TransportRun run, CancellationToken ct)
     {

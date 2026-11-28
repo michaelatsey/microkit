@@ -414,10 +414,12 @@ drain.
   own object while the host runs is an ordinary failure.
 - **Logging cannot throw** (#135): the pipeline, and `StoreInstanceRegistry` whose mapping it consults, log
   through `NonThrowingLogger`, which swallows a logging provider's fault — a log is never a message's outcome —
-  so `DeliverAsync` and `IEnvelopeReceiver.ReceiveAsync` never throw because a logger did. In
-  `InMemoryTransportWorker` and `LocalQueueWorker`, a fault that still escapes the delivery while the host is
-  stopping is `Unsettled` (requeued), whatever its type; while the host runs it is permanent, as before.
-  `ReceivePathLoggingTests` pins both.
+  so `DeliverAsync` and `IEnvelopeReceiver.ReceiveAsync` never throw because a logger did. `EfOutboxStore`'s
+  end-of-scope report (4000, 4001), which runs as an attempt's scope ends, swallows its logger's fault too, so
+  it never replaces the handler's exception (`EfOutboxStoreTests.Dispose_WhenTheLoggingProviderThrows_DoesNotThrow`).
+  In `InMemoryTransportWorker` and `LocalQueueWorker`, a fault that still escapes the delivery while the host is
+  stopping is `Unsettled` (requeued) and reported (3013), whatever its type; while the host runs it is
+  permanent, as before. `ReceivePathLoggingTests` pins both.
 
 ### `IInboxGuardStore` — the contract a store implements
 

@@ -89,6 +89,41 @@ public sealed class MessageStoreConformanceSurfaceTests
         Should.Throw<KeyNotFoundException>(() => MessageStoreConformance.Get("NoSuchScenario"));
     }
 
+    /// <summary>
+    /// A capability is matched by its name: a fixture declaring it missing in its own words still gets the scenario
+    /// reported not applicable, never run.
+    /// </summary>
+    [Fact]
+    public async Task ACapabilityDeclaredMissingInTheProvidersOwnWords_StillMakesItsScenarioNotApplicable()
+    {
+        var scenario = MessageStoreConformance.Get("PartitionedStore_RowsWrittenInAnInstancesScope_AreClaimedFromThatInstanceOnly");
+        var fixture = new UnpartitionedFixture();
+
+        var result = await scenario.RunAsync(fixture, UnpartitionedFixture.Only);
+
+        result.IsPassed.ShouldBeFalse();
+        result.NotApplicable!.Reason.ShouldBe("this store has one database");
+        fixture.HostsBuilt.ShouldBe(0, "the scenario was not run");
+    }
+
+    private sealed class UnpartitionedFixture : IMessageStoreFixture
+    {
+        public static readonly ConformanceVariant Only = new("only", "the one variant");
+
+        public int HostsBuilt { get; private set; }
+
+        public IReadOnlyList<ConformanceVariant> Variants { get; } = [Only];
+
+        public IReadOnlyList<MissingCapability> MissingCapabilities { get; } =
+            [new(new ConformanceCapability(StoreCapabilities.PartitionedStore.Name, "described by the provider"), "this store has one database")];
+
+        public ValueTask<IMessageStoreTestHost> CreateHostAsync(MessageStoreTestContext context, CancellationToken ct = default)
+        {
+            HostsBuilt++;
+            throw new InvalidOperationException("the scenario must not run");
+        }
+    }
+
     [Fact]
     public async Task AVariantTheFixtureDoesNotDeclare_IsRefused()
     {

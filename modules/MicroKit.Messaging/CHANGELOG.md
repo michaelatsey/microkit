@@ -44,6 +44,11 @@
   log through a logger that cannot throw, so `IEnvelopeReceiver.ReceiveAsync` keeps its promise that every
   outcome is a disposition; and `InMemoryTransportWorker` and the local queue's `LocalQueueWorker` leave a
   delivery the host stop interrupted unsettled, whatever escaped (case 2 of #135's 2026-11-10 comment).
+- **`EfOutboxStore`'s end-of-scope report no longer decides an attempt's outcome.** The unsaved and discarded
+  enlistment logs (4000, 4001) run as an attempt's scope ends; a logging provider that threw there replaced the
+  handler's own exception — a permanent failure retried as transient, a host stop counted as a failed attempt.
+  They now swallow the provider's fault. `LocalQueueWorker` also reports (3013) the fault that escapes a
+  delivery the host stop interrupted, as the in-memory transport's loop does.
 
 ## [Unreleased] — the inbox back-off is held per consumer and tenant (#210)
 

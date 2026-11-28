@@ -112,7 +112,7 @@ internal sealed class LocalQueueWorker(
     [System.Diagnostics.CodeAnalysis.SuppressMessage(
         "Design",
         "CA1031:Do not catch general exception types",
-        Justification = "No fault of one message may end the loop; it is settled as permanent.")]
+        Justification = "No fault of one message may end the loop: it is settled as permanent while the host runs, and left unsettled for the next host once it stops.")]
     internal async ValueTask<TimeSpan?> ProcessOneAsync(
         Func<LocalEntry, CancellationToken, ValueTask<DeliveryOutcome>> deliver, LocalEntry entry, CancellationToken stoppingToken)
     {
@@ -128,8 +128,10 @@ internal sealed class LocalQueueWorker(
         catch (Exception ex) when (stoppingToken.IsCancellationRequested)
         {
             // Whatever escaped, the host is stopping: a stop is never the message's failure (#135), as in the
-            // in-memory transport's loop.
+            // in-memory transport's loop — and, as there, the fault is reported (3013), naming what happened.
             outcome = new DeliveryOutcome(DeliveryVerdict.Unsettled, ex);
+            GuardedLoop.Log(() => BusLogs.UnexpectedDeliveryFault(
+                logger, ex, entry.Message.Id.Value.ToString(), entry.Message.EventType, "requeued for the next host"));
         }
         catch (Exception ex)
         {
