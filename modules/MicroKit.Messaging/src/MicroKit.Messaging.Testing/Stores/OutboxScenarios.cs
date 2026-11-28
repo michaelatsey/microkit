@@ -79,7 +79,7 @@ internal static class OutboxScenarios
             DeadLetteredAsync);
         yield return StoreScenario.Create(
             "OutboxRetention_DeletesOnlyPublishedRowsOlderThanTheCut_ForTheTenantAsked",
-            "DeleteProcessedAsync deletes only published rows processed before the cut, of the tenant named or of every tenant for null, and never an unpublished row — one created before the cut, or dead-lettered before it and requeued, included.",
+            "DeleteProcessedAsync deletes only published rows processed before the cut — whenever they were created — of the tenant named or of every tenant for null, and never an unpublished row — one created before the cut, or dead-lettered before it and requeued, included.",
             RetentionAsync);
     }
 
@@ -685,6 +685,10 @@ internal static class OutboxScenarios
         run.Time.Advance(TimeSpan.FromDays(29));
         var recent = StoreRun.TransportRow(null, run.Now.AddSeconds(-2));
         await run.SeedSettledOutboxAsync(recent, static m => OutboxOutcome.Published(m.Id), ct: ct).ConfigureAwait(false);
+
+        // Created before the cut, published after it: retention reads the processing time, not the creation.
+        var latePublished = StoreRun.TransportRow("A", run.Now.AddDays(-29));
+        await run.SeedSettledOutboxAsync(latePublished, static m => OutboxOutcome.Published(m.Id), ct: ct).ConfigureAwait(false);
         await run.EnlistAsync([pendingOld], ct: ct).ConfigureAwait(false);
         var admin = run.Host.Services.CreateAsyncScope();
         await using (admin.ConfigureAwait(false))
@@ -708,6 +712,6 @@ internal static class OutboxScenarios
         }
 
         run.Expect(ofA == 1 && ofEvery == 2, "tenant A's old published row, then every other tenant's", $"{ofA} for A, then {ofEvery} for every tenant");
-        run.ExpectSame([deadOld.Id, pendingOld.Id, requeuedOld.Id, recent.Id, pending.Id], (await run.OutboxRowsAsync(ct: ct).ConfigureAwait(false)).Keys, "the rows retention keeps: dead-lettered, created before the cut and never claimed, dead-lettered before it and requeued, recent, pending");
+        run.ExpectSame([deadOld.Id, pendingOld.Id, requeuedOld.Id, recent.Id, latePublished.Id, pending.Id], (await run.OutboxRowsAsync(ct: ct).ConfigureAwait(false)).Keys, "the rows retention keeps: dead-lettered, created before the cut and never claimed, dead-lettered before it and requeued, recent, created before the cut and published after it, pending");
     }
 }

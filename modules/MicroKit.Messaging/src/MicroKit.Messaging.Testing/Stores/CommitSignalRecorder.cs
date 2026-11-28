@@ -6,7 +6,8 @@ namespace MicroKit.Messaging.Testing;
 /// </summary>
 /// <remarks>
 /// <see cref="IOutboxCommitSignal.Committed"/> is called from a store's end of scope and must never throw
-/// or block it: the recorder runs one read, on the host's own connection, bounded by
+/// or block it: the recorder runs one read — <see cref="IMessageStoreTestHost.ReadOutboxAsync"/>, on a connection of its own,
+/// outside every scope — bounded by
 /// <see cref="ReadTimeout"/>, records its outcome — the rows found, or the read's failure — and returns.
 /// It never rethrows.
 /// </remarks>

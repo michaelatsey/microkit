@@ -103,7 +103,7 @@ internal static class InboxScenarios
             DeadLetteredAsync);
         yield return StoreScenario.Create(
             "InboxRetention_DeletesOnlyProcessedRowsOlderThanTheCut_ForTheTenantAsked",
-            "DeleteProcessedAsync deletes only processed rows processed before the cut, of the tenant named or of every tenant for null, and never an unprocessed row, however old.",
+            "DeleteProcessedAsync deletes only processed rows processed before the cut — whenever they were received — of the tenant named or of every tenant for null, and never an unprocessed row, however old.",
             RetentionAsync);
     }
 
@@ -309,8 +309,23 @@ internal static class InboxScenarios
 
                 // The lease runs out while the attempt is open, and another claim takes the row and settles it.
                 run.Time.Advance(StoreRun.Lease + TimeSpan.FromMinutes(1));
-                var (taken, written) = await run.ClaimAndSettleInboxAsync(10, InboxClaimExclusions.None, static m => InboxOutcome.Processed(new InboxMessageKey(m.MessageId, m.ConsumerType)), ct: token).ConfigureAwait(false);
-                winner = (taken.Count, taken.Token, written);
+
+                // Bounded: the mark writes nothing until the commit (IInboxGuardStore.MarkClaimedProcessedAsync), so
+                // nothing of the open attempt can hold the row; a store whose mark does would block this claim forever.
+                using var bound = CancellationTokenSource.CreateLinkedTokenSource(token);
+                bound.CancelAfter(WinnerBound);
+                try
+                {
+                    var (taken, written) = await run.ClaimAndSettleInboxAsync(10, InboxClaimExclusions.None, static m => InboxOutcome.Processed(new InboxMessageKey(m.MessageId, m.ConsumerType)), ct: bound.Token).ConfigureAwait(false);
+                    winner = (taken.Count, taken.Token, written);
+                }
+                catch (OperationCanceledException) when (bound.IsCancellationRequested && !token.IsCancellationRequested)
+                {
+                    throw run.Fail(
+                        "the expired claim taken over and settled while the attempt is open — the mark writes nothing until the commit",
+                        $"the claim did not return within {WinnerBound.TotalSeconds:F0} s: something of the open attempt holds the row");
+                }
+
                 return true;
             }, commit: true, ct).ConfigureAwait(false);
         }
@@ -328,6 +343,9 @@ internal static class InboxScenarios
         var outbox = await run.OutboxRowsAsync(ct: ct).ConfigureAwait(false);
         run.Expect(!outbox.ContainsKey(work.Id), "none of the losing attempt's work written", "its outbox row is in the store");
     }
+
+    /// <summary>How long the winner's claim may take while the losing attempt is open: a deadline, not a wait.</summary>
+    private static readonly TimeSpan WinnerBound = TimeSpan.FromSeconds(30);
 
     private static async Task ReleaseAfterCommitAsync(StoreRun run, CancellationToken ct)
     {
@@ -816,6 +834,10 @@ internal static class InboxScenarios
         run.Time.Advance(TimeSpan.FromDays(39));
         var recent = Processed(run, X, null, 2);
         await run.CommitProcessedAsync(recent, ct: ct).ConfigureAwait(false);
+
+        // Received before the cut, processed after it: retention reads the processing time, not the arrival.
+        var lateProcessed = Processed(run, Y, "A", (int)TimeSpan.FromDays(35).TotalSeconds);
+        await run.CommitProcessedAsync(lateProcessed, ct: ct).ConfigureAwait(false);
         var waiting = Failed(run, Y, "A", 1);
         await run.InsertFailedAsync([waiting], ct: ct).ConfigureAwait(false);
         run.Time.Advance(TimeSpan.FromDays(1));
@@ -831,6 +853,6 @@ internal static class InboxScenarios
         }
 
         run.Expect(ofA == 1 && ofEvery == 2, "tenant A's old processed row, then every other tenant's", $"{ofA} for A, then {ofEvery} for every tenant");
-        run.ExpectSame([deadOld.RowId, waitingOld.RowId, recent.RowId, waiting.RowId], (await run.InboxRowsAsync(ct: ct).ConfigureAwait(false)).Keys, "the rows retention keeps: dead-lettered, waiting since before the cut, recent, waiting");
+        run.ExpectSame([deadOld.RowId, waitingOld.RowId, recent.RowId, lateProcessed.RowId, waiting.RowId], (await run.InboxRowsAsync(ct: ct).ConfigureAwait(false)).Keys, "the rows retention keeps: dead-lettered, waiting since before the cut, recent, received before the cut and processed after it, waiting");
     }
 }

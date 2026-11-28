@@ -15,13 +15,13 @@
     <ProjectReference Include="../../src/MicroKit.Messaging.Testing/MicroKit.Messaging.Testing.csproj" />
     <ProjectReference Include="../MicroKit.Messaging.IntegrationTests.SecondModule/MicroKit.Messaging.IntegrationTests.SecondModule.csproj" />
   </ItemGroup>
-  <!-- SQLitePCLRaw.lib.e_sqlite3 2.1.11 has a known vulnerability (GHSA-2m69-gcr7-jv3q).
-       This is a transitive test-only dependency of Microsoft.EntityFrameworkCore.Sqlite;
-       it does not affect production binaries. Suppress until EFCore ships a patched version. -->
   <!-- diagnosticMessages: the PostgreSQL fixture reports how many attempts the host needed to reach the server. -->
   <ItemGroup>
     <None Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <!-- SQLitePCLRaw.lib.e_sqlite3 2.1.11 has a known vulnerability (GHSA-2m69-gcr7-jv3q).
+       This is a transitive test-only dependency of Microsoft.EntityFrameworkCore.Sqlite;
+       it does not affect production binaries. Suppress until EFCore ships a patched version. -->
   <ItemGroup>
     <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-2m69-gcr7-jv3q" />
   </ItemGroup>

@@ -239,6 +239,11 @@ internal sealed class ScenarioReceiver : IEnvelopeReceiver, IDisposable
         {
             return await Script(envelope, delivery, ct, _released.Token).ConfigureAwait(false);
         }
+        catch (OperationCanceledException ex) when (_released.IsCancellationRequested || ct.IsCancellationRequested)
+        {
+            // A receiver never throws: a script cancelled by the run's teardown or by the host's stop answers Unsettled.
+            return EnvelopeReceiveResult.From(ReceiveDisposition.Unsettled, "the scenario's run is ending", ex);
+        }
         finally
         {
             _returns.AddOrUpdate(envelope.Id, 1, static (_, n) => n + 1);

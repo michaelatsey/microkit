@@ -130,10 +130,33 @@ internal sealed class EfStoreTestHost(
 
     public async ValueTask DisposeAsync()
     {
-        await provider.DisposeAsync();
+        // Every database is dropped, whatever the provider's disposal or another drop throws; the first fault is
+        // rethrown once all have been tried.
+        var faults = new List<Exception>();
+        try
+        {
+            await provider.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            faults.Add(ex);
+        }
+
         foreach (var connectionString in databases.Values)
         {
-            await fixture.DropDatabaseAsync(connectionString);
+            try
+            {
+                await fixture.DropDatabaseAsync(connectionString);
+            }
+            catch (Exception ex)
+            {
+                faults.Add(ex);
+            }
+        }
+
+        if (faults.Count > 0)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(faults[0]).Throw();
         }
     }
 

@@ -1132,9 +1132,12 @@ is a provider that fails the suite. The capabilities: `StoreCapabilities.Partiti
   the internal transport is reachable), which declares `FaultAfterSettlement` missing: nothing follows
   the in-memory loop's settlement that could throw. **A documented limit:** the in-memory consume loop
   does not call `IEnvelopeReceiver`, so its fixture bridges the suite's receiver through a handler of the
-  probe contract. The run proves the in-memory worker's settlement, not `IEnvelopeReceiver`'s mapping
-  through a real loop; the first broker transport (#134) is the first run through a real receiver. Why
-  the worker cannot move onto the receiver without a behaviour change is #222.
+  probe contract. The in-memory broker has no acknowledge operation and no record of a requeue, so the
+  fixture reads dead letters and held messages from the broker but infers acknowledgements and requeues
+  from the deliveries and the receiver's answers. The run proves the in-memory worker's settlement, not
+  `IEnvelopeReceiver`'s mapping through a real loop; the first broker transport (#134) is the first run
+  through a real receiver, with the broker side read from the broker. Why the worker cannot move onto
+  the receiver without a behaviour change is #222.
 - **Every obligation the doubles cover fails on its double**, five runs in five: six faulty stores, five
   faulty transports, each failing the scenarios that name its obligation.
 

@@ -47,11 +47,15 @@ public enum InMemoryTransportFault
 /// without a behaviour change is #222.
 /// </para>
 /// <para>
-/// <b>The broker side.</b> The in-memory broker has no acknowledge operation: a message is acknowledged once the
+/// <b>The broker side, partly inferred — part of the bridge's limit (#135 K3).</b> The in-memory broker records
+/// dead letters and holds its queue, but has no acknowledge operation and no record of a requeue. Dead letters are
+/// the broker's own list, and a message still held is found, once the loop has stopped, by draining the endpoint's
+/// queue and putting it back: both read from the broker. The rest is inferred: a message is acknowledged once the
 /// loop has taken later envelopes — two probes the fixture deposits one after the other, so a requeue made while
 /// the earlier delivery settled is behind the first and ahead of the second — with the message neither requeued
-/// nor dead-lettered. Dead letters are the broker's own list. A message still held is found, once the loop has
-/// stopped, by draining the endpoint's queue and putting it back.
+/// nor dead-lettered, and the receiver's last answer Acknowledge; its requeues are its deliveries past the first,
+/// plus one while it is held. A broker transport's fixture reads all of it from the broker
+/// (<c>IMessageTransportFixture</c>).
 /// </para>
 /// </remarks>
 public sealed class InMemoryTransportFixture : IMessageTransportFixture
