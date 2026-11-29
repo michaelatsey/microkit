@@ -39,8 +39,9 @@ Verify every `.csproj` change against the authoritative dependency graph in
     among src/ projects
 [ ] MicroKit.Messaging.Abstractions has zero framework dependency (no ASP.NET, no EF Core)
 [ ] No EF Core package in Core or MicroKit.Messaging.MediatR
-[ ] Testing package (once it exists — it does not today) has zero Core / EF Core reference
-    (Abstractions only — no xunit/Shouldly/NSubstitute)
+[ ] MicroKit.Messaging.Testing references Abstractions, Core, the DI and logging abstractions
+    and Microsoft.Extensions.TimeProvider.Testing only — no EF Core, no xunit/Shouldly/NSubstitute
+    (TestingPackageArchitectureTests)
 [ ] New package is on the approved list or has explicit architect approval
 [ ] No circular dependency created
 [ ] Directory.Packages.props updated if new package added

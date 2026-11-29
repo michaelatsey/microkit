@@ -62,10 +62,15 @@ src/
                                             ApplyMessagingConfiguration(), EfOutboxStore, EfInboxStore
   MicroKit.Messaging.MediatR/             UseMediatRDomainEvents(): the sink, the dispatch middleware,
                                             the notification handler source — on the public SPI only
+  MicroKit.Messaging.Testing/             the conformance suites, framework-neutral (#135):
+                                            MessageStoreConformance (Stores/), MessageTransportConformance
+                                            (Transports/) — a provider implements a fixture and runs them
 tests/
-  MicroKit.Messaging.UnitTests, .IntegrationTests (SQLite + PostgreSql/ via Testcontainers),
-  .IntegrationTests.SecondModule (a second assembly for store binding), .ArchitectureTests,
-  .MediatR.UnitTests, .MediatR.IntegrationTests (SQLite + PostgreSql/)
+  MicroKit.Messaging.UnitTests, .IntegrationTests (SQLite + PostgreSql/ via Testcontainers; Transport/
+  runs the transport conformance on the in-memory transport), .IntegrationTests.Conformance (the store
+  conformance on the EF Core store: PostgreSQL under four variants, SQLite), .IntegrationTests.SecondModule
+  (a second assembly for store binding), .ArchitectureTests, .MediatR.UnitTests,
+  .MediatR.IntegrationTests (SQLite + PostgreSql/)
 ```
 
 No broker transport ships: a provider package supplies an `IMessageTransport` and drives a consume
@@ -83,6 +88,9 @@ MicroKit.Messaging                   ← Abstractions, MicroKit.Execution.Abstra
 MicroKit.Messaging.EntityFrameworkCore ← MicroKit.Messaging, MicroKit.Persistence.EntityFrameworkCore,
                                        Microsoft.EntityFrameworkCore.Relational
 MicroKit.Messaging.MediatR           ← MicroKit.Messaging, MicroKit.MediatR, MicroKit.Domain
+MicroKit.Messaging.Testing           ← Abstractions, MicroKit.Messaging,
+                                       Microsoft.Extensions.{DependencyInjection,Logging}.Abstractions,
+                                       Microsoft.Extensions.TimeProvider.Testing — no test framework
 ```
 
 - **MediatR is referenced by `MicroKit.Messaging.MediatR` only** (ADR-MSG-009), and by its tests.

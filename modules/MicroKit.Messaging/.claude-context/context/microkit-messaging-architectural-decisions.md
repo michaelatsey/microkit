@@ -2429,3 +2429,91 @@ nothing tells a tenant's database from the consumer's own dependency.
   endpoint (`RateLimitSettings.cs:9-16`). CAP `a4f8cd3`: no breaker, each received message retried on its
   own (`IProcessor.NeedRetry.cs:90-99`). None holds a tenant. The consumer back-off here is MassTransit's
   per-consumer breaker; the store-wide back-off is the others' endpoint pause.
+
+---
+
+## ADR-MSG-024: The Store and Transport Contracts Are Conformance Suites a Provider Runs
+
+**Status:** Accepted
+**Date:** 2026-11-28
+**Issue:** #135
+
+### Context
+
+What a store or a transport owes the engine was stated in the SPI's XML docs and proven by tests of one
+provider: the EF Core store's tests on SQLite and PostgreSQL, and the in-memory transport's. A second
+provider — a broker transport (#134), another store — could only read the docs and write its own
+tests, so each obligation would be re-derived, or missed, once per provider. `IMessageTransport` and
+`IEnvelopeReceiver` said so: "no conformance harness ships today because no provider exists to run one
+against".
+
+### Decision
+
+1. **The contract is owned here, as scenarios.** `MicroKit.Messaging.Testing` ships two suites,
+   `MessageStoreConformance` (46 scenarios: the claim, fenced settlement, the inbox guard, the operator's
+   exit, retention, disposal, the commit signal, partitioned instances) and `MessageTransportConformance`
+   (11: nothing settled while the receiver is outstanding, each `ReceiveDisposition`'s settlement, a
+   pause not a delivery attempt, at most once, a stop leaving the message held, `SendAsync` returning once the broker holds it). Each
+   scenario has a name that carries its obligation and an obligation stated as a sentence; a broken one
+   throws `ConformanceException` naming the scenario, the obligation, what was expected and what was
+   observed. A provider's test project runs them; #134 runs the transport suite on its broker.
+2. **Framework-neutral.** The package references no test framework, assertion or mocking library and no
+   EF Core: the module, the DI and logging abstractions and `Microsoft.Extensions.TimeProvider.Testing`
+   (`TestingPackageArchitectureTests`, IL and `.csproj`). A provider writes a ten-line adapter in its own
+   framework (README, *Conformance*). It references Core because `MessageStoreInstance` and the store
+   registration it documents (`MessageStoreBuilder`, `AddMessageStore`) live there.
+3. **A fixture per provider, a clean host per scenario.** `IMessageStoreFixture` builds a host whose store
+   is empty and registered the way an application registers it, never started: the suite drives the SPI
+   in one scope per operation, as the engine does, and seeds rows through the SPI only.
+   `IMessageTransportFixture` builds a host whose consume loop for one endpoint, run with one delivery in
+   flight, calls the suite's `IEnvelopeReceiver`, reports the broker side of each message from the
+   broker, and declares the endpoint's delivery budget. The suite hands the fixture its clock (`FakeTimeProvider`) and, for a transport, its logging
+   provider; it moves time only on that clock and polls conditions against a monotonic deadline, never a fixed
+   sleep in place of a condition.
+4. **Variants and capabilities.** A fixture declares its variants — the configurations the same provider
+   must pass under (PostgreSQL: default, `UseRelationalNulls()`, `EnableRetryOnFailure()`, `NoTracking`) —
+   and the capabilities it lacks, each with its reason. A scenario needing a missing capability returns
+   `NotApplicable`, never a pass; an adapter reports those apart, pinned by name. A variant the fixture
+   does not declare is refused.
+5. **Every double fails its scenarios.** In this module, faulty doubles — six stores decorating the EF
+   store's keyed services, six faults of the in-memory transport's fixture — each fail the scenarios
+   naming their obligation, five runs in five, and the undecorated provider passes every applicable
+   scenario the doubles fail. A race opens its gate once every racer has arrived, and a provider exception raised
+   during it is the obligation's failure, with the provider's exception inside.
+6. **What runs here.** The store suite on the EF Core store through its public API only
+   (`MicroKit.Messaging.IntegrationTests.Conformance`, granted no `InternalsVisibleTo`): PostgreSQL under
+   the four variants, and SQLite in WAL mode, unpooled, which declares `ConcurrentWriteTransactions`
+   missing. The transport suite on the in-memory transport, in `MicroKit.Messaging.IntegrationTests`
+   where the internal transport is reachable, which declares `FaultAfterSettlement` missing. The module
+   tests the store scenarios now assert are deleted; the EF-specific ones stay (mapping, indexes, the
+   `Contains` translations, the exception types, the `Received` state, the dead-letter list's column).
+
+### Consequences
+
+- **A limit, documented: the in-memory run goes through a bridge.** The in-memory consume loop does not
+  call `IEnvelopeReceiver`: `InMemoryTransportWorker` hands each envelope to the receive pipeline. Its
+  fixture therefore bridges the suite's receiver through a handler of the probe contract, mapping each
+  disposition to the exception the worker settles on. The run proves the worker's settlement, not
+  `IEnvelopeReceiver`'s mapping through a real loop; #134 is the first run through a real receiver. The
+  worker cannot move onto the receiver without a behaviour change — the receiver dead-letters a non-JSON
+  delivery even when no handler is guarded, the worker does not: #222.
+- **The suites spare the generic host's logging.** The scenario that arms the suite's logging provider
+  during a host stop spares `Microsoft.Extensions.Hosting*` and `Microsoft.Hosting.Lifetime`: the generic
+  host's `StopAsync` logs through them, and a throw there aborts the stop the scenario drives before the
+  delivery under test is reached. Every other category throws.
+- **The run found a defect, fixed here.** A logger that threw while the in-memory worker handled a
+  delivery during a stop decided the delivery's outcome: the message was dead-lettered instead of held.
+  The receive pipeline and the store registry now log through a logger that cannot throw, and an escape
+  during a stop is `Unsettled`.
+- **Prior art read.** NServiceBus `1f68338`: `IPersistenceTestsConfiguration`
+  (`src/NServiceBus.PersistenceTests/IPersistenceTestsConfiguration.cs:15-44`) declares the capabilities
+  a persister has (`SupportsDtc`, `SupportsOutbox`, `SupportsFinders`, `SupportsPessimisticConcurrency`)
+  and the tests run per `TestVariant` (`:49-52`, `:88-97`), shipped as a source package on NUnit — the
+  model for variants and capabilities. Wolverine `9788643`: `MessageStoreCompliance`
+  (`src/Testing/Wolverine.ComplianceTests/MessageStoreCompliance.cs:20-33`) builds a clean host per test
+  through an abstract `BuildCleanHost()`, and `TransportCompliance<T>` over a `TransportComplianceFixture`
+  (`Compliance/TransportCompliance.cs:20`, `:210`) — the model for the fixture — on xUnit, Shouldly and
+  NSubstitute. CAP `a4f8cd3`: no shared suite; each storage has its own tests
+  (`test/DotNetCore.CAP.MySql.Test/MySqlStorageTest.cs`). MassTransit `d9f61f7`: no persistence or
+  transport conformance; each integration has its own tests (`SagaPersistenceTests.cs` in the DynamoDb,
+  Marten and Redis test projects). Both suites read are bound to one test framework; this one is not.

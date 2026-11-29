@@ -19,8 +19,9 @@ How the suite is built and which tests carry the design. Running and filtering:
 | **FluentAssertions** | **Banned** (commercial licence). No `.Should()` |
 | **MediatR / MediatR.Contracts** | Only `MicroKit.Messaging.MediatR` and its two test projects reach them, through `MicroKit.MediatR`; no `.csproj` references either package directly (ADR-MSG-009). `MicroKit.Messaging.ArchitectureTests` receives them transitively through the glue it inspects |
 
-There is no `MicroKit.Messaging.Testing` package. `tests/MicroKit.Messaging.PerformanceTests/` is
-an empty directory, absent from `MicroKit.Messaging.slnx`.
+`MicroKit.Messaging.Testing` (in `src/`, packable) holds the store and transport conformance suites,
+framework-neutral: no xUnit, no Shouldly, no NSubstitute, no EF Core (`TestingPackageArchitectureTests`).
+`tests/MicroKit.Messaging.PerformanceTests/` is an empty directory, absent from `MicroKit.Messaging.slnx`.
 
 ---
 
@@ -107,6 +108,7 @@ InMemoryTransportTests.ADependencyUnavailable_PausesTheEndpoint_AndRedeliversWit
 InMemoryTransportTests.AddMicroKitMessaging_RegistersNoHostedServiceButItsValidator
 MalformedEnvelopeTests.ASerializerThrowingOperationCanceledDuringShutdown_RequeuesWithTheAttemptCountUnchanged
 SafetyNetTests.WithAThrowingLogger_AFaultInTheDeliveryPath_DeadLettersOnce_AndTheLoopKeepsConsuming
+ReceivePathLoggingTests.*                       — a throwing logger during a stop is Unsettled (both paths), a transient failure Redeliver; ReceiveAsync never throws; the worker's stop clause alone
 ```
 
 ### The receive pipeline and the guard (`UnitTests/Bus`, `UnitTests/Processing`)
@@ -217,8 +219,9 @@ tenant. The tenant back-off is pinned by `TenantBackoffTests` (unit) and, on Pos
 `TenantBackoffOutboxTests` (V1–V3, V1b, a known tenant recovering while the endpoint is suspected,
 V11–V12: a one-tenant store's claims leave it out and write nothing until its back-off ends),
 `TenantBackoffInboxTests` (retries, new deliveries, the in-memory transport not paused, V11–V12),
-`TenantClaimFilterTests` (each endpoint's list, the inbox's pairs and consumers; never a row with no
-tenant, under `UseRelationalNulls()` too), `TenantExclusionPlanTests` (the outbox: one array parameter
+the store conformance's claim filters (each endpoint's list, the inbox's pairs and consumers; never a row
+with no tenant — the PostgreSQL run's `UseRelationalNulls()` variant too: *The conformance suites*),
+`TenantExclusionPlanTests` (the outbox: one array parameter
 per list, one SQL text, nothing for an empty list; the inbox: two array parameters for any exclusion,
 either possibly empty, one SQL text, main's text for none; no write, the published history not walked, no more read than
 the deferred backlog cost before A7; the inbox's pair claim reading no more than main's tenant claim,
@@ -231,7 +234,9 @@ back-off per (consumer, tenant) (#210) is pinned by `InboxBackoffTests`, `InboxB
 message, and three for V16's second case: V1, V3–V5, V7, V8, V16 — with a held backlog filling a whole
 batch too, and with the store suspected — V17, and V7 with two consumers on record, for different tenants or the
 same ones), `InboxBackoffOracleTests` (A25's store probe against a model written from its text, 200 seeds, three
-consumers, four tenants) and `ConsumerTenantClaimTests` (the pair key matched exactly, an empty tenant id a tenant).
+consumers, four tenants), the store conformance's `InboxClaim_AListedPair_…` (the pair key matched exactly,
+U+001F inside a tenant id, `("K", "AB")` told from `("KA", "B")`) and `InboxClaim_ARowWithNoTenantIsNeverLeftOut_AndAnEmptyTenantIdIsATenant`,
+and `ConsumerTenantClaimTests` (the separator is the character `MessageConsumerKey` refuses).
 
 ### InboxProcessor and the inbox retry policy (`UnitTests/Processing`)
 ```
@@ -304,26 +309,55 @@ MessagingBuilderTransportTests.AStoreWithAProvidersOwnTransport_SendsItsTranspor
 serializer, so adding one breaks the file at compile time — and behavioural second: a body that is
 not JSON reaches the transport unchanged.
 
-### EF stores on SQLite (`IntegrationTests/Stores`)
+### The conformance suites (`MicroKit.Messaging.Testing`)
+
+What every store and every transport owes the engine is a scenario of the suites, not a test of one
+provider. A provider implements a fixture (`IMessageStoreFixture`, `IMessageTransportFixture`), declares
+its variants and the capabilities it lacks, and runs each scenario from its test framework; a broken
+obligation throws `ConformanceException`, a missing capability returns `NotApplicable`.
+
+| Suite | Run by | Variants |
+|---|---|---|
+| `MessageStoreConformance` (46: claim, fenced settlement, guard, operator's exit, retention, disposal, commit signal, partitioned instances) | `IntegrationTests.Conformance/StoreConformanceTests` — the EF Core store through its public API only | PostgreSQL: default, `UseRelationalNulls`, `EnableRetryOnFailure`, `NoTracking`. SQLite (WAL, unpooled), which declares `ConcurrentWriteTransactions` missing |
+| `MessageTransportConformance` (11: nothing settled while the receiver is outstanding, each disposition's settlement, a pause not a delivery attempt, at most once, a stop leaves the message held, `SendAsync` returns once the broker holds it) | `IntegrationTests/Transport/TransportConformanceTests` — the in-memory transport, which is internal | `in-memory`, which declares `FaultAfterSettlement` missing; its loop does not call `IEnvelopeReceiver`, so the fixture bridges the suite's receiver through a handler (#222, #134) |
+
+- **A double fails the scenarios of its obligation**, five runs in five, each naming the obligation:
+  `FaultyStoreTests` (six decorators over the EF store's keyed services: exclusions ignored, a claim with
+  no lease, a settlement ignoring the token, a park that takes claimed rows, async-only disposal, the
+  commit signalled at enlistment) and `FaultyTransportTests` (six faults of the in-memory fixture). Each
+  file also reports the other scenarios a double fails, and has a control: the undecorated provider
+  passes every applicable scenario the doubles fail.
+- **The suite's own run** is pinned through its public surface by `TransportRunTests`, over a decorated
+  in-memory fixture: a script's fault is the report, the receiver answering it `Redeliver`, even when the body
+  then fails; teardown stops the host before releasing the scripts; a host whose disposal never ends fails the
+  run; a `DeliveryBudget` outside 1–100 is refused; a capability needs a name.
+- **A scenario races with a gate** that opens once every racer has arrived; a provider exception during a
+  race is the obligation's failure, with the provider's exception inside.
+- **Time moves only on the suite's `FakeTimeProvider`.** A scenario waits on a condition against a
+  monotonic deadline, never a fixed sleep in place of the condition.
+
+### EF stores on SQLite (`IntegrationTests/Stores`) — what the suite does not assert
+
+The mapping, the indexes, the exception types and the row state from an earlier version are the EF
+store's own, not a store obligation:
 ```
-EfOutboxStoreTests.ClaimBatchAsync_IncludesExpiredLease_RecoveringACrashedProcessor
-EfOutboxStoreTests.ClaimBatchAsync_RespectsBatchSize_AndClaimsOldestByCreatedAtUtc   ← clocks seeded opposite
+EfOutboxStoreTests.ClaimBatchAsync_WhenNothingEligible_ReturnsEmptyClaim
 EfOutboxStoreTests.GetDeadLetteredAsync_StillOrdersOnOccurredOnUtc                   (the deliberate asymmetry)
-EfOutboxStoreTests.ApplyOutcomesAsync_Released_ReturnsToPendingWithoutConsumingRetries
-EfOutboxStoreTests.ApplyOutcomesAsync_WithStaleToken_WritesNothing / _RejectsFailureWritesToo
-EfOutboxStoreTests.ApplyOutcomesAsync_ReportsPartialSettlementViaRowCount
-EfOutboxStoreTests.DeleteProcessedAsync_WithNullTenant_ReachesNullTenantRows
 EfOutboxStoreTests.DefaultErrorMessageLength_FitsTheMappedColumn                     (cross-package coupling)
+EfOutboxStoreTests.Endpoint_IsMappedAsAnOptionalBoundedString
+EfOutboxStoreTests.ContractNameAndHeaders_AreOptional
+EfOutboxStoreTests.TheHeadersComparer_HashesEqualDictionariesAlike_WhateverTheirOrder
 EfOutboxStoreTests.TheOutboxTable_HasNoUniqueIndexBesideItsKey
 EfOutboxStoreTests.TheDispatchableIndex_SortsOnCreatedAtUtc
+EfOutboxStoreTests.BothEndpoints_RoundTripThroughTheDatabase                         (the converter: null headers read back null)
+EfInboxStoreTests.FindAsync_WhenPresent_ReadsItsStateWithoutTrackingIt
 EfInboxStoreTests.EnlistProcessedAsync_WhenAnotherDeliveryCommittedThePairFirst_FailsTheCommit
 EfInboxStoreTests.BeginAsync_WhenTheContextAlreadyHasATransaction_Refuses
 EfInboxStoreTests.TryInsertFailedAsync_WhenTheFailureIsNotTheGuard_Throws
-EfInboxStoreTests.ClaimBatchAsync_NeverExceedsBatchSize                               (the cross-product bound)
-EfInboxStoreTests.ClaimBatchAsync_OrdersOnReceivedAtUtc_NotOnOccurredOnUtc            ← clocks seeded opposite
-EfInboxStoreTests.ClaimBatchAsync_ClaimsAFailedRowOnceItsRetryIsDue_AndNeverADeadLetteredOne
-EfInboxStoreTests.ApplyOutcomesAsync_DoesNotTouchASiblingConsumersRow
-EfInboxStoreTests.MarkClaimedProcessedAsync_WithAStaleToken_ReturnsFalse
+EfInboxStoreTests.ClaimBatchAsync_StampsStatusLeaseAndToken                          (the Received state)
+EfInboxStoreTests.ClaimBatchAsync_ClaimsAReceivedRowOnceDue_AndNoUnprocessableOne   (a Received row, due and not yet)
+EfInboxStoreTests.RequeueAsync_ReturnsWhetherARowWasActuallyRequeued                 (a Received row not requeued; Failed once requeued)
+EfInboxStoreTests.DeleteProcessedAsync_NeverDeletesAnUnprocessedRow                  (an old Received row kept)
 EfInboxStoreTests.IsLeaseLost_DiscriminatesStructurally
 EfInboxStoreTests.NoIndexTouchesOccurredOnUtc_AndTheClaimIndexSortsOnReceivedAtUtc
 InboxSettlementGuaranteeTests.TheGuardAndTheHandlerScopeShareOneUnitOfWork
@@ -333,20 +367,21 @@ InboxSettlementGuaranteeTests.ProcessBatch_SettlesTheRow_WhenTheContextDefaultsT
 
 ### Claims and settlement on PostgreSQL (`IntegrationTests/PostgreSql`)
 ```
-InboxLeaseExpiryTests.WhenTheLeaseExpiresMidHandler_TheLoserRollsBackEntirelyAndTheWinnerStands
-InboxClaimConcurrencyTests.ClaimBatchAsync_TwoProcessorsOverAFannedOutQueue_AreDisjointAndBounded
-InboxClaimConcurrencyTests.ClaimBatchAsync_WhenManyProcessorsRaceOnOneRow_ExactlyOneWins
-OutboxClaimConcurrencyTests.ClaimBatchAsync_UnderRealConcurrency_NeverOverlapsAndNeverLoses
-OutboxClaimConcurrencyTests.ApplyOutcomesAsync_WithStaleToken_IsRejectedByTheTokenGuard
+OutboxClaimConcurrencyTests.ClaimBatchAsync_TranslatesTheMessageIdContainsFilter
+InboxClaimConcurrencyTests.ClaimBatchAsync_TranslatesTheRowIdContainsFilter
 SettlementStrategyTests.UnderEnableRetryOnFailure_AnOutboxBatchIsSettled_AndNothingIsResentAfterTheLease
 SettlementStrategyTests.{Outbox,Inbox}Settlement_WhenItsCommitLandsAndThenFaults_IsVerified_AndReportsTheCountItWrote
 ```
-- `WhenTheLeaseExpiresMidHandler…` is the test that decides whether the ownership mechanism is
-  real: without `ClaimToken` mapped as a concurrency token the loser overwrites the winner and every
-  other test still passes.
-- `…OverAFannedOutQueue_AreDisjointAndBounded` seeds rows sharing a `MessageId` across
-  `ConsumerType` values and asserts no claim exceeds `batchSize` — the assertion the compound-key
-  cross-product claim failed.
+- The claims' atomicity, bounds and order, the lease lost mid-attempt and the token fence are the store
+  conformance's (`OutboxClaim_…`, `InboxClaim_…`, `InboxGuard_ARetryWhoseLeaseExpiredMidAttempt_…`,
+  `…Settlement_WithAStaleToken_WritesNothing`), run on PostgreSQL under four variants.
+- `InboxGuard_ARetryWhoseLeaseExpiredMidAttempt_RollsBackEntirely_AndTheWinnerStands` decides whether
+  the ownership mechanism is real: without `ClaimToken` mapped as a concurrency token the loser
+  overwrites the winner.
+- `InboxClaim_ConcurrentClaimsOverAFannedOutQueue_AreDisjointAndBounded` seeds rows sharing a
+  `MessageId` across `ConsumerType` values and asserts no claim exceeds `batchSize` — the assertion the
+  compound-key cross-product claim failed.
+- The two `Contains` translation tests stay: a provider-specific translation of the claim's filter.
 
 ### The local endpoint and the MediatR glue
 ```
@@ -403,7 +438,7 @@ EndpointBindingTests.APublicationBeforeHostStart_ReachesTheHostsOwnHandlerOnceIt
   `…IInboxProcessorStore_HasOneClaim_TakingTheConsumerAndPairExclusions_WithNoDefaultImplementation` — a
   default that ignored a filter would let a store provider bring back local-row starvation, or the
   re-deferral of a held tenant's, pair's or consumer's backlog (#124, #210).
-- `PublicSurfaceTests` — the full exported surface of all four assemblies, both directions (an
+- `PublicSurfaceTests` — the full exported surface of all five assemblies, both directions (an
   unexpected type fails, a listed type that no longer exists fails). Uses
   `Assembly.GetExportedTypes()`, not NetArchTest, which breaks under coverlet instrumentation.
 - `MessagingAbstractionsArchitectureTests` — no EF Core / ASP.NET Core / MediatR in Abstractions;
@@ -416,6 +451,10 @@ EndpointBindingTests.APublicationBeforeHostStart_ReachesTheHostsOwnHandlerOnceIt
   `Core_DoesNotContainTypeNamedMessageDispatcher`,
   `Core_DoesNotContainTypeNamedInProcessIntegrationDispatcher`,
   `NoAssemblyStillCarriesTheDedicatedIntegrationEventTable`.
+- `TestingPackageArchitectureTests` — `MicroKit.Messaging.Testing` references, in its IL and in its
+  `.csproj`, only the module, the DI and logging abstractions and the fake clock: no test framework, no
+  assertion or mocking library, no EF Core; and no module assembly grants it, or the Conformance run,
+  `InternalsVisibleTo`.
 - An emptiness assertion carries a **control**: first assert the query can match something, or it
   is green for the wrong reason.
 

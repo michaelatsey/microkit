@@ -4,12 +4,14 @@
     <Project Path="src/MicroKit.Messaging/MicroKit.Messaging.csproj" />
     <Project Path="src/MicroKit.Messaging.EntityFrameworkCore/MicroKit.Messaging.EntityFrameworkCore.csproj" />
     <Project Path="src/MicroKit.Messaging.MediatR/MicroKit.Messaging.MediatR.csproj" />
+    <Project Path="src/MicroKit.Messaging.Testing/MicroKit.Messaging.Testing.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/MicroKit.Messaging.ArchitectureTests/MicroKit.Messaging.ArchitectureTests.csproj" />
     <Project Path="tests/MicroKit.Messaging.UnitTests/MicroKit.Messaging.UnitTests.csproj" />
     <Project Path="tests/MicroKit.Messaging.IntegrationTests/MicroKit.Messaging.IntegrationTests.csproj" />
     <Project Path="tests/MicroKit.Messaging.IntegrationTests.SecondModule/MicroKit.Messaging.IntegrationTests.SecondModule.csproj" />
+    <Project Path="tests/MicroKit.Messaging.IntegrationTests.Conformance/MicroKit.Messaging.IntegrationTests.Conformance.csproj" />
     <Project Path="tests/MicroKit.Messaging.MediatR.UnitTests/MicroKit.Messaging.MediatR.UnitTests.csproj" />
     <Project Path="tests/MicroKit.Messaging.MediatR.IntegrationTests/MicroKit.Messaging.MediatR.IntegrationTests.csproj" />
   </Folder>

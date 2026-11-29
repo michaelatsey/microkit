@@ -1,5 +1,66 @@
 # Changelog — MicroKit.Messaging
 
+## [Unreleased] — the store and transport conformance in MicroKit.Messaging.Testing (#135)
+
+### Added
+
+- **`MicroKit.Messaging.Testing`**, a new package: the conformance suites a store or transport provider
+  runs, from any test framework. It references no test framework, assertion or mocking library and no
+  EF Core. A scenario (`ConformanceScenario<TFixture>`) has a name, an obligation and the capabilities it
+  needs; `RunAsync(fixture, variant, ct)` returns `ConformanceResult.Passed`, or a result whose `NotApplicable` names a
+  capability the fixture declares missing, and a broken obligation throws `ConformanceException`
+  (`Scenario`, `Obligation`, `Expected`, `Observed`).
+- **The store conformance, `MessageStoreConformance`** (46 scenarios): the claim — atomic under
+  concurrency, bounded, in dispatch order, its lease, its endpoint, tenant, consumer and pair filters,
+  never a row with no tenant left out — fenced settlement, the inbox guard, the dead-letter list oldest
+  first, requeue and parking, retention, disposal, the commit signal, partitioned instances. A provider
+  implements `IMessageStoreFixture` (`CreateHostAsync` → `IMessageStoreTestHost`) over the
+  `MessageStoreTestContext` the suite hands it; the capabilities are
+  `StoreCapabilities.PartitionedStore` and `StoreCapabilities.ConcurrentWriteTransactions`.
+- **The transport conformance, `MessageTransportConformance`** (11 scenarios): nothing settled while the
+  receiver is outstanding, each `ReceiveDisposition` mapped to its broker operation, a pause never
+  counted as a delivery attempt (paused `DeliveryBudget` + 1 times, never dead-lettered), a delivery settled
+  at most once — even when a step after the settlement throws — a delivery interrupted by a host stop
+  held for the next host, even when every logger but the generic host's own throws, `SendAsync`
+  returning only once the broker holds the message, a message sent before the loop starts delivered once
+  it does. A provider implements `IMessageTransportFixture` (`CreateHostAsync` →
+  `IMessageTransportTestHost`, reporting a `BrokerObservation` per message) over the
+  `MessageTransportTestContext` the suite hands it; the endpoint runs one delivery in flight, and declares a
+  `DeliveryBudget` between 1 and 100. The capability is `TransportCapabilities.FaultAfterSettlement`. The
+  suite's receiver never throws: a fault of a scenario's own script, such as an observation the provider
+  failed, is answered `Redeliver` and is the scenario's failure, whether or not its body then passed.
+  Teardown stops the host before it releases the scripts, and a host whose disposal never ends fails the
+  run, naming what was still pending. A `ConformanceCapability` needs a name.
+- The EF Core store passes the store conformance on PostgreSQL under four variants — default,
+  `UseRelationalNulls()`, `EnableRetryOnFailure()`, `NoTracking` — and on SQLite, where the lease lost
+  mid-attempt is not run (`ConcurrentWriteTransactions` declared missing). The in-memory transport passes
+  the transport conformance through a bridge — its consume loop does not call `IEnvelopeReceiver` (#222) —
+  where at most once after a fault following the settlement is not run (`FaultAfterSettlement` declared
+  missing).
+
+### Fixed
+
+- **A delivery interrupted by a host stop is no longer dead-lettered when a logging provider throws.** Every
+  log call of the receive pipeline was unguarded: a throwing logger made `MessageReceivePipeline.DeliverAsync`
+  throw, and the in-memory consume loop settled the escaped fault as permanent. A delivery stopped mid-handler
+  was dead-lettered instead of being left for the next host, and a transient handler failure was dead-lettered
+  instead of redelivered. The pipeline, and the store-instance mapping it consults for a partitioned store, now
+  log through a logger that cannot throw, so `IEnvelopeReceiver.ReceiveAsync` keeps its promise that every
+  outcome is a disposition; and `InMemoryTransportWorker` and the local queue's `LocalQueueWorker` leave a
+  delivery the host stop interrupted unsettled, whatever escaped (case 2 of #135's 2026-11-10 comment).
+- **A logger can no longer decide an attempt's outcome as the attempt's scope ends, in either EF store.** Two
+  logs run there, and a logging provider that threw in either replaced the handler's own exception: a permanent
+  failure was retried as transient, and a retry the host stop interrupted was counted as a failed attempt.
+  - `EfOutboxStore`'s unsaved and discarded enlistment logs (4000, 4001) now swallow the provider's fault.
+  - `EfInboxStore`'s disposal of the attempt's transaction, which EF Core logs on
+    `Microsoft.EntityFrameworkCore.Database.Transaction`, can no longer throw either, and it logs nothing of its
+    own.
+
+  A log after the commit leaves the outcome right: the attempt's row is read, and the attempt is not replayed. A
+  log EF Core writes before the commit still fails that attempt, as any fault of its operation does: it is rolled
+  back and retried. `LocalQueueWorker` also reports (3013) the fault that escapes a delivery the host stop
+  interrupted, as the in-memory transport's loop does.
+
 ## [Unreleased] — the inbox back-off is held per consumer and tenant (#210)
 
 ### Breaking

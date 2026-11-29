@@ -227,6 +227,37 @@ public sealed class PublicSurfaceTests
                 "notification handler source are internal");
     }
 
+    /// <summary>The conformance package (#135), pinned in full: the suites, their fixtures and their values.</summary>
+    [Fact]
+    public void TheTestingPackage_MatchesTheSnapshot()
+    {
+        var testing = typeof(MicroKit.Messaging.Testing.MessageStoreConformance).Assembly;
+        VisibleNamespacesIn(testing).ShouldBe(["MicroKit.Messaging.Testing"]);
+        VisibleTypeNamesIn("MicroKit.Messaging.Testing", testing).ShouldBe(
+            [
+                "BrokerObservation",
+                "ConformanceCapability",
+                "ConformanceException",
+                "ConformanceResult",
+                "ConformanceScenario`1",
+                "ConformanceVariant",
+                "IConformanceFixture",
+                "IMessageStoreFixture",
+                "IMessageStoreTestHost",
+                "IMessageTransportFixture",
+                "IMessageTransportTestHost",
+                "MessageStoreConformance",
+                "MessageStoreTestContext",
+                "MessageTransportConformance",
+                "MessageTransportTestContext",
+                "MissingCapability",
+                "StoreCapabilities",
+                "TransportCapabilities",
+            ],
+            "the conformance package exposes the suites, the fixtures a provider implements and the values " +
+            "they exchange; the scenarios' runs and the commit-signal recorder are internal");
+    }
+
     /// <summary>
     /// The visible type names declared in <paramref name="ns"/> — compared by exact, ordinal
     /// namespace match.

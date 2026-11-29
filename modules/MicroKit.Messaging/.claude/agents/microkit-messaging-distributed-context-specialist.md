@@ -231,7 +231,7 @@ await Task.WhenAll(messages.Select(async m =>
 ### Test isolation
 - [ ] Test doubles are fresh per test — a fresh NSubstitute mock and a fresh isolated SQLite
       connection. (`FakeMessagePublisher` / `InMemoryOutboxStore` / `InMemoryInboxStore` do not
-      exist: `MicroKit.Messaging.Testing` was never built — L0 finding #19.)
+      exist: `MicroKit.Messaging.Testing` holds conformance suites, not doubles.)
 
 ---
 

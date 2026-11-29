@@ -43,9 +43,10 @@ namespace MicroKit.Messaging.Spi;
 ///         and regardless of what its other tests show. It silently converts every
 ///         <c>Published</c> mark in the producing system into a lie.</item>
 /// </list>
-/// No conformance harness ships today because no provider exists to run one against; one written
-/// with nothing to exercise it would only be designed twice. Meet this obligation while writing the
-/// provider, not after an incident.
+/// The test ships: <c>MicroKit.Messaging.Testing</c>'s transport conformance
+/// (<c>MessageTransportConformance</c>, scenario <c>Send_ReturnsOnlyOnceTheBrokerHoldsTheMessage</c>), which a
+/// provider runs against its own fixture (#135). Meet this obligation while writing the provider, not after an
+/// incident.
 /// </para>
 /// <para>
 /// <b>One implementation ships: Core's in-memory transport</b> (#186), registered by

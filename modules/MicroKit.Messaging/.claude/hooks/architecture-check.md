@@ -46,20 +46,18 @@ Fail if any match found. Broker coupling is confined to provider packages only. 
 excluded: `IMessageTransport` and `IEnvelopeReceiver` name each broker's acknowledgement rule.
 `Core_HasNoBrokerDependency` pins the assembly.
 
-### 4. Testing package is Abstractions-only
+### 4. Testing package is framework-neutral
 
 ```bash
 csproj=modules/MicroKit.Messaging/src/MicroKit.Messaging.Testing/MicroKit.Messaging.Testing.csproj
-[ -f "$csproj" ] && grep -n "MicroKit\.Messaging/MicroKit\.Messaging\.csproj\|Include=\"MicroKit\.Messaging\"" "$csproj"
-  # (MicroKit.Messaging.Testing is planned but not built — L0 finding #19)
+grep -n "EntityFrameworkCore\|xunit\|NUnit\|MSTest\|TUnit\|Shouldly\|FluentAssertions\|NSubstitute\|Moq\|FakeItEasy" "$csproj"
 ```
 
-Fail if `MicroKit.Messaging` (Core) appears as a dependency of `MicroKit.Messaging.Testing` —
-once that project exists. It does not today, so this check is inert.
-Testing depends on Abstractions only.
-
-> The patterns match the Core project path and the exact package name, and avoid false positives
-> from path strings containing the module name.
+Fail if any match found. `MicroKit.Messaging.Testing` references Abstractions, Core (where
+`MessageStoreInstance` and the store registration types live), the DI and logging abstractions and the
+fake clock (#135). This grep is partial — it names the usual test, assertion and mocking packages and
+EF Core; the guard is `TestingPackageArchitectureTests`, an allow-list over the IL references and the
+`.csproj`.
 
 ### 5. EF Core confined to EntityFrameworkCore package
 

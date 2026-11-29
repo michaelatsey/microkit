@@ -314,9 +314,8 @@ public sealed class MessagingAbstractionsArchitectureTests
     {
         // ADR-MSG-009: the MediatR glue (MediatRGlueAssembly) is the ONLY Messaging package
         // permitted to reference MediatR.Contracts, so it is intentionally excluded here.
-        // NOTE: MicroKit.Messaging.Testing does not exist yet (Phase 1, planned). When it is
-        // implemented it MUST be added to this array (ADR-MSG-009 keeps Testing clean).
-        foreach (var assembly in new[] { AbstractionsAssembly, CoreAssembly, EfCoreAssembly })
+        // MicroKit.Messaging.Testing (#135) is held to the same rule.
+        foreach (var assembly in new[] { AbstractionsAssembly, CoreAssembly, EfCoreAssembly, typeof(MicroKit.Messaging.Testing.MessageStoreConformance).Assembly })
         {
             Types.InAssembly(assembly)
                 .ShouldNot()

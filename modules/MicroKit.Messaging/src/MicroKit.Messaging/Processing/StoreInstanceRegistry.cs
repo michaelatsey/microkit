@@ -27,7 +27,7 @@ internal sealed class StoreInstanceRegistry
     private readonly FrozenDictionary<MessageStoreKey, Partition> _partitions;
     private readonly ConcurrentDictionary<StoreInstanceKey, StoreInstanceState> _drained = new();
     private readonly IServiceProvider _services;
-    private readonly ILogger<StoreInstanceRegistry> _logger;
+    private readonly ILogger _logger;
     private readonly TimeSpan _firstRoundWait;
     private readonly TimeProvider _timeProvider;
 
@@ -48,7 +48,9 @@ internal sealed class StoreInstanceRegistry
     {
         ArgumentNullException.ThrowIfNull(composition);
         _services = services;
-        _logger = logger;
+
+        // The receive pipeline maps each delivery through this registry (Find): its logs cannot throw either (#135).
+        _logger = NonThrowingLogger.Over(logger);
         _firstRoundWait = (outboxOptions ?? new OutboxProcessorOptions()).PollingInterval;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _partitions = composition.Stores

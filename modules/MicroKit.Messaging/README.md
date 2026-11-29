@@ -46,6 +46,7 @@ aggregate changes ──────────────┘
 | `MicroKit.Messaging` | The bus, the in-memory transport, the receive pipeline and its inbox guard, the store engine, `AddMicroKitMessaging`, and the store SPI (`AddMessageStore`) |
 | `MicroKit.Messaging.EntityFrameworkCore` | The EF Core store: `UseEntityFrameworkOutbox<TContext>()`, `ApplyMessagingConfiguration()` |
 | `MicroKit.Messaging.MediatR` | Puts MicroKit.MediatR domain events on the bus as local messages: `UseMediatRDomainEvents()` |
+| `MicroKit.Messaging.Testing` | The conformance suites a store or transport provider runs, from any test framework: `MessageStoreConformance`, `MessageTransportConformance` (*Conformance*, below) |
 
 ---
 
@@ -55,6 +56,7 @@ aggregate changes ──────────────┘
 dotnet add package MicroKit.Messaging                      # the bus and the in-memory transport
 dotnet add package MicroKit.Messaging.EntityFrameworkCore  # a store: the outbox and the inbox of a DbContext
 dotnet add package MicroKit.Messaging.MediatR              # MicroKit.MediatR domain events on the bus
+dotnet add package MicroKit.Messaging.Testing              # a provider's test project: the conformance suites
 ```
 
 The bus needs nothing else: no database, no broker. Durability is a feature you add, not a
@@ -714,9 +716,10 @@ services.AddMicroKitMessaging(bus =>
 });
 ```
 
-**No broker `IMessageTransport` ships in MicroKit.** A provider package supplies one, and owes a
-conformance test that `SendAsync` does not return before its broker has acknowledged. The receiving
-half is the other way round: `IEnvelopeReceiver` **is** implemented here, and a provider calls it —
+**No broker `IMessageTransport` ships in MicroKit.** A provider package supplies one, and runs the
+transport conformance against it, including `Send_ReturnsOnlyOnceTheBrokerHoldsTheMessage`
+(*Conformance*, below). The receiving half is the other way round: `IEnvelopeReceiver` **is**
+implemented here, and a provider calls it —
 see *Receiving messages* below.
 
 ### What `SendAsync` returning means
@@ -1000,13 +1003,13 @@ the message handler returns, so awaiting `ReceiveAsync` inside that handler sati
 
 ### The conformance test a provider owes here
 
-`IMessageTransport` owes one too, and **it is not the same test**. That one asserts a *callee's*
-return; this one asserts a *caller's* ordering, so it instruments the acknowledgement rather than
-the seam.
+`Consume_NothingIsSettledWhileTheReceiverIsOutstanding`, in the transport conformance (*Conformance*,
+below). `SendAsync`'s scenario asserts a *callee's* return; this one asserts a *caller's* ordering, so
+it instruments the acknowledgement rather than the seam.
 
-- Fail an `IEnvelopeReceiver` — a stub whose returned task does not complete until the test releases
-  it — and assert that **nothing has been settled at the broker** while it is outstanding: no ack,
-  no offset commit, no lock release, no delete.
+- The suite's `IEnvelopeReceiver` holds its returned task until the scenario has looked at the broker,
+  and the scenario asserts that **nothing has been settled** while it is outstanding: no ack, no offset
+  commit, no lock release, no delete.
 - Run it against the **real client configuration the provider ships**, not a hand-rolled loop.
 - **A consume loop that fails it is unusable**, regardless of its other tests.
 
@@ -1021,6 +1024,130 @@ and does not handle itself — runs nothing and is acknowledged: a legitimate co
 also what forgetting `bus.AddHandler<THandler>()` produces, so it is logged at `Warning` (3001) and
 counted as `microkit.inbox.envelopes.unconsumed` (*Metrics*, below). Alert on a sustained non-zero
 value.
+
+---
+
+## Conformance — what a provider owes
+
+`MicroKit.Messaging.Testing` holds two suites: what every store and every transport owes the engine,
+stated as scenarios. A provider implements a **fixture**, declares its **variants** and the
+**capabilities it lacks**, and runs each scenario from its own test framework: the package references
+no test framework, no assertion library and no EF Core.
+
+| Suite | A provider implements | It proves |
+|---|---|---|
+| `MessageStoreConformance` (46 scenarios) | `IMessageStoreFixture`: a clean host per scenario, its store registered the way an application does, never started | The claim — atomic under concurrency, bounded, in dispatch order, its lease, its endpoint, tenant, consumer and pair filters, never leaving out a row with no tenant; fenced settlement; the inbox guard; the operator's exit, the dead-letter list oldest first; retention; disposal; the commit signal; partitioned instances |
+| `MessageTransportConformance` (11 scenarios) | `IMessageTransportFixture`: a host whose consume loop for one endpoint calls the suite's `IEnvelopeReceiver`, with the suite's logging provider and clock, and the broker side of each message — delivered, acknowledged, requeued, dead-lettered, still held — read from the broker | Nothing settled while the receiver is outstanding; each `ReceiveDisposition` mapped to its broker operation, and a pause never counted as a delivery attempt; a delivery settled at most once, even when a step after the settlement throws; a delivery interrupted by a host stop held for the next host; `SendAsync` returning only once the broker holds the message; a message sent before the loop starts delivered once it does |
+
+A broken obligation throws `ConformanceException`, naming the scenario, the obligation, what was
+expected and what was observed. The suites move time only on the `FakeTimeProvider` they hand the
+fixture, and poll a condition against a monotonic deadline: they never sleep a fixed time in place of a
+condition.
+
+### Running a suite — the xUnit adapter
+
+```csharp
+public sealed class MyStoreConformanceTests
+{
+    public static TheoryData<string, string> Cases()
+    {
+        var fixture = new MyStoreFixture();
+        var data = new TheoryData<string, string>();
+        foreach (var variant in fixture.Variants)
+        {
+            foreach (var scenario in MessageStoreConformance.Scenarios)
+            {
+                // A scenario needing a capability the fixture lacks is reported apart, never as a pass.
+                if (!scenario.Requires.Any(r => fixture.MissingCapabilities.Any(m => m.Capability == r)))
+                {
+                    data.Add(variant.Name, scenario.Name);
+                }
+            }
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public async Task Scenario(string variant, string scenario)
+    {
+        var fixture = new MyStoreFixture();
+        var result = await MessageStoreConformance.Get(scenario)
+            .RunAsync(fixture, fixture.Variants.Single(v => v.Name == variant));
+        Assert.True(result.IsPassed, result.ToString());
+    }
+}
+```
+
+NUnit, MSTest or a console runner do the same: enumerate `Scenarios`, call `RunAsync`, report the
+exception.
+
+### Declaring a missing capability
+
+```csharp
+public IReadOnlyList<MissingCapability> MissingCapabilities { get; } =
+[
+    new(StoreCapabilities.ConcurrentWriteTransactions,
+        "SQLite serializes writers: a second write transaction waits for the first to end."),
+];
+```
+
+A scenario that needs it returns a `ConformanceResult` whose `IsPassed` is false and whose
+`NotApplicable` is your `MissingCapability`, reason included. Report those
+scenarios in a test of their own, pinned by name — a capability declared missing to silence a failure
+is a provider that fails the suite. The capabilities: `StoreCapabilities.PartitionedStore`,
+`StoreCapabilities.ConcurrentWriteTransactions`, `TransportCapabilities.FaultAfterSettlement`.
+
+### What a store fixture must know
+
+- **Register the suite's services.** Call `context.AddSuiteServices(services)` while building the host,
+  before or after `AddMicroKitMessaging`: it registers the suite's `FakeTimeProvider` as the host's
+  `TimeProvider` and a recorder as its `IOutboxCommitSignal`. Without it the lease and retry scenarios run
+  on the real clock, and the commit-signal scenario fails.
+- **A clean store per scenario**, registered the way an application registers it, the host never
+  started: the suite drives the SPI itself, in one scope per operation.
+
+### What a transport fixture must know
+
+- **Declare the endpoint's delivery budget** (`IMessageTransportTestHost.DeliveryBudget`): the failed
+  attempts before the transport dead-letters a message. `Consume_PauseAndRedeliver_PausesThenRedelivers`
+  pauses one time more than it, then acknowledges, and fails a transport that counts a pause as an
+  attempt: such a transport dead-letters every message a dependency outage outlasts its budget for.
+  Declare the budget the endpoint really runs with, between 1 and 100: the scenario is only as strong
+  as that value. The suite moves its clock one second per 20 ms poll through each pause, under 10 s per
+  delivery — some 500 s of the suite's clock on an idle machine, half that on a loaded one: configure
+  the endpoint's pause under 2 minutes of the suite's clock for the run.
+- **One delivery in flight.** Configure the consumed endpoint with prefetch 1 and one consumer for the
+  run: `Consume_NothingIsSettledWhileTheReceiverIsOutstanding` queues two messages before the loop
+  starts and fails a loop that takes the second while the receiver holds the first.
+- **The logging the suite hands you throws, during a stop.**
+  `Consume_ADeliveryInterruptedByHostStop_IsRequeued_EvenWhenALoggingProviderThrows` arms the suite's
+  `ILoggerProvider` so every logger throws while the host stops: a logger that throws must never decide
+  a delivery's outcome. It spares the generic host's own categories, `Microsoft.Extensions.Hosting*` and
+  `Microsoft.Hosting.Lifetime`: the generic host's `StopAsync` logs through them, and a throw there
+  aborts the stop the scenario drives before the delivery under test is reached.
+- **The broker side comes from the broker** — a recording channel or the broker's management API,
+  never the receiver's answers. An observation taken while a delivery is outstanding returns at once.
+
+### What runs here
+
+- **The store conformance on the EF Core store**, through its public API only
+  (`MicroKit.Messaging.IntegrationTests.Conformance`): PostgreSQL under four variants — default,
+  `UseRelationalNulls()`, `EnableRetryOnFailure()`, `NoTracking` — and SQLite in WAL mode, which
+  declares `ConcurrentWriteTransactions` missing.
+- **The transport conformance on the in-memory transport** (`MicroKit.Messaging.IntegrationTests`, where
+  the internal transport is reachable), which declares `FaultAfterSettlement` missing: nothing follows
+  the in-memory loop's settlement that could throw. **A documented limit:** the in-memory consume loop
+  does not call `IEnvelopeReceiver`, so its fixture bridges the suite's receiver through a handler of the
+  probe contract. The in-memory broker has no acknowledge operation and no record of a requeue, so the
+  fixture reads dead letters and held messages from the broker but infers acknowledgements and requeues
+  from the deliveries and the receiver's answers. The run proves the in-memory worker's settlement, not
+  `IEnvelopeReceiver`'s mapping through a real loop; the first broker transport (#134) is the first run
+  through a real receiver, with the broker side read from the broker. Why the worker cannot move onto
+  the receiver without a behaviour change is #222.
+- **Every obligation the doubles cover fails on its double**, five runs in five: six faulty stores, six
+  faulty transports, each failing the scenarios that name its obligation.
 
 ---
 
@@ -1133,14 +1260,20 @@ added and removed at runtime, one loop per instance. The local endpoint and the 
 bridge.
 
 **Not shipping yet.** No broker `IMessageTransport`: no broker provider exists yet. Both seams exist and are proven end to end, so a provider supplies a `SendAsync` and
-drives a consume loop into `IEnvelopeReceiver`, and writes no messaging machinery of its own.
+drives a consume loop into `IEnvelopeReceiver`, and writes no messaging machinery of its own; the
+transport conformance is what it runs to prove its loop.
 
 **Known defects.**
 - With several hosts, each drains every instance of a partitioned store — correct through the atomic
   claim, but every host claims; one engine instance per store is #214. A commit wakes its store's loop
   on its own host only (#214), and a host scope's commit to a partitioned store is not woken (#189).
 
-**Tested providers.** PostgreSQL (through Testcontainers) and SQLite. The outbox schema no longer
-carries the replay index that excluded SQL Server, but SQL Server is not tested.
+**Tested providers.** The EF Core store passes the store conformance on PostgreSQL (through
+Testcontainers) under four variants — default, `UseRelationalNulls()`, `EnableRetryOnFailure()`,
+`NoTracking` — and on SQLite, where the lease lost mid-attempt is not run (`ConcurrentWriteTransactions`
+missing). The in-memory transport passes the transport conformance, through the bridge above (#222),
+where at most once after a fault following the settlement is not run (`FaultAfterSettlement` missing).
+The outbox schema no longer carries the replay index that excluded SQL Server, but SQL Server is not
+tested.
 
 All packages are `1.0.0-preview.*`. Contracts may still change between previews.

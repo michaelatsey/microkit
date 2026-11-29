@@ -40,6 +40,19 @@ public sealed class StoreInstanceRegistryTests
     }
 
     [Fact]
+    public void ASourceWhoseMappingThrows_WithAThrowingLogger_MapsNothing_AndThrowsNothing()
+    {
+        // The receive pipeline maps each delivery through Find, outside any try (#135): its log cannot throw.
+        var logger = new ThrowingLogger<StoreInstanceRegistry>();
+        using var harness = new InstanceHarness(
+            configure: s => s.AddKeyedSingleton<IMessageStoreInstanceSource>(InstanceHarness.Store, new Mapping(throws: true)),
+            registryLogger: logger);
+
+        harness.Registry.Find(InstanceHarness.Store, Context()).ShouldBeNull();
+        logger.Thrown.ShouldBeGreaterThan(0, "CONTROL: the mapping failure's log really did throw");
+    }
+
+    [Fact]
     public async Task ADeliverysWaitForAFirstSnapshot_IsBoundedByOnePollingInterval()
     {
         using var harness = new InstanceHarness();

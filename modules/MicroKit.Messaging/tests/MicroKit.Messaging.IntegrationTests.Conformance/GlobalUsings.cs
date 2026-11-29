@@ -1,0 +1,9 @@
+global using MicroKit.Messaging;
+global using MicroKit.Messaging.EntityFrameworkCore;
+global using MicroKit.Messaging.IntegrationTests.PostgreSql;
+global using MicroKit.Messaging.Spi;
+global using MicroKit.Messaging.Testing;
+global using Microsoft.EntityFrameworkCore;
+global using Microsoft.Extensions.DependencyInjection;
+global using Shouldly;
+global using Xunit;

@@ -152,11 +152,11 @@ internal sealed class EfOutboxStore<TContext>(
 
             if (state is EntityState.Added && !rollingBack)
             {
-                EfOutboxLogs.UnsavedEnlistment(_logger, row.Id.Value, row.ContractName ?? row.EventType, store);
+                LogSafely(static (logger, row, store) => EfOutboxLogs.UnsavedEnlistment(logger, row.Id.Value, row.ContractName ?? row.EventType, store), row, store);
             }
             else if (state is EntityState.Detached or EntityState.Added)
             {
-                EfOutboxLogs.DiscardedEnlistment(_logger, row.Id.Value, row.ContractName ?? row.EventType, store);
+                LogSafely(static (logger, row, store) => EfOutboxLogs.DiscardedEnlistment(logger, row.Id.Value, row.ContractName ?? row.EventType, store), row, store);
             }
             else if (state is EntityState.Unchanged)
             {
@@ -167,6 +167,25 @@ internal sealed class EfOutboxStore<TContext>(
         if (saved && !rollingBack)
         {
             _committed?.Committed(EntityFrameworkOutbox.KeyOf<TContext>());
+        }
+    }
+
+    /// <summary>
+    /// Logs through <paramref name="log"/>, swallowing a logging provider's fault: this runs while an attempt's scope
+    /// ends, where an exception would replace the handler's own — a log is never a message's outcome (#135).
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Design", "CA1031:Do not catch general exception types",
+        Justification = "A logging provider's fault must not escape a scope's disposal and replace the attempt's outcome.")]
+    private void LogSafely(Action<ILogger, OutboxMessage, string> log, OutboxMessage row, string store)
+    {
+        try
+        {
+            log(_logger, row, store);
+        }
+        catch (Exception)
+        {
+            // Swallowed: see the summary.
         }
     }
 

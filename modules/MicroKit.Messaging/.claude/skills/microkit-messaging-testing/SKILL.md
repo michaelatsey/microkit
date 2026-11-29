@@ -10,7 +10,8 @@ carry the design, mutation checks — are in `.claude/rules/microkit-messaging-t
 | Project | What it covers |
 |---|---|
 | `MicroKit.Messaging.UnitTests` | The bus and the in-memory transport, the receive pipeline and its guard (over `InMemoryInboxGuard`), `EnvelopeReceiver`, the processors and loops, the dispatchers, the local endpoint without a store, store resolution, composition and options, contracts, the serializer, the envelope, README snippets |
-| `MicroKit.Messaging.IntegrationTests` | `Stores/`: the EF stores and enlistment on SQLite. `PostgreSql/`: concurrency, the guard under real transactions, settlement under a retrying strategy, shutdown release, several stores, store isolation |
+| `MicroKit.Messaging.IntegrationTests` | `Stores/`: the EF stores' mapping and enlistment on SQLite. `PostgreSql/`: the guard under real transactions, settlement under a retrying strategy, shutdown release, several stores, store isolation. `Transport/`: the transport conformance on the in-memory transport, and its faulty doubles |
+| `MicroKit.Messaging.IntegrationTests.Conformance` | The store conformance on the EF Core store through its public API: PostgreSQL under four variants (`[DockerRequiredTheory]`), SQLite; and its faulty doubles |
 | `MicroKit.Messaging.IntegrationTests.SecondModule` | Not a test project: a second assembly, so the multi-store tests can bind two assemblies |
 | `MicroKit.Messaging.ArchitectureTests` | `PublicSurfaceTests` (the exported surface, name by name) and the dependency rules |
 | `MicroKit.Messaging.MediatR.UnitTests` | The glue's registration and start checks, `NotificationHandlerSource`, `DomainEventNotificationSink` |
@@ -38,9 +39,15 @@ dotnet test modules/MicroKit.Messaging/tests/MicroKit.Messaging.ArchitectureTest
 ### Filter
 
 ```bash
-# The claim, both sides; settlement and the token guard
---filter "FullyQualifiedName~ClaimBatchAsync"
---filter "FullyQualifiedName~ApplyOutcomes"
+# The store conformance: a scenario is a theory case, so filter on its display name, and run it against
+# tests/MicroKit.Messaging.IntegrationTests.Conformance only (Settlement_ also names tests of IntegrationTests)
+# — the claim, settlement and the token fence, the guard
+--filter "DisplayName~OutboxClaim_|DisplayName~InboxClaim_"
+--filter "DisplayName~Settlement_"
+--filter "DisplayName~InboxGuard_"
+
+# The transport conformance on the in-memory transport, and its doubles
+--filter "FullyQualifiedName~IntegrationTests.Transport"
 
 # The inbox guard: unit, then PostgreSQL
 --filter "FullyQualifiedName~EnvelopeReceiverTests|FullyQualifiedName~MessageReceivePipelineTests"

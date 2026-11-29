@@ -11,8 +11,9 @@ public sealed class SafetyNetTests
     [Fact]
     public async Task WithAThrowingLogger_AFaultInTheDeliveryPath_DeadLettersOnce_AndTheLoopKeepsConsuming()
     {
-        // The pipeline logs HandlerFailed (3002) when the handler throws; the provider throws on
-        // it, so the fault escapes the pipeline — and every log of the safety net throws too.
+        // The pipeline logs HandlerFailed (3002) when the handler throws; the provider throws on it, and
+        // the pipeline's logger swallows it (#135): the permanent verdict stands, and is dead-lettered once.
+        // Every log of the safety net throws too.
         var logs = new ThrowingLoggerProvider(e => e.Level >= LogLevel.Warning && e.Category.StartsWith(
             "MicroKit.Messaging.", StringComparison.Ordinal));
         await using var host = await BusTestHost.StartAsync(

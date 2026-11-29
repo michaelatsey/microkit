@@ -65,6 +65,7 @@ internal sealed class GuardHarness
     /// <param name="options">The inbox options.</param>
     /// <param name="random">The jitter source; no jitter by default.</param>
     /// <param name="onGuardBuilt">Observes the scope each guard is built from.</param>
+    /// <param name="logger">The pipeline's logger, instead of the capturing one (a throwing one, say).</param>
     public static GuardHarness Build(
         Action<IServiceCollection> services,
         MessageHandlerRegistry handlers,
@@ -74,7 +75,8 @@ internal sealed class GuardHarness
         Exception? guardActivationFailure = null,
         InboxProcessorOptions? options = null,
         Random? random = null,
-        Action<IServiceProvider>? onGuardBuilt = null)
+        Action<IServiceProvider>? onGuardBuilt = null,
+        ILogger<MessageReceivePipeline>? logger = null)
     {
         var database = new InMemoryInboxDatabase();
         var clock = new FakeTimeProvider(Now);
@@ -119,7 +121,7 @@ internal sealed class GuardHarness
             policy,
             new InboxMetrics(),
             backoffs,
-            logs);
+            logger ?? logs);
 
         return new GuardHarness(pipeline, database, scopes, logs, policy, provider, backoffs, clock);
     }

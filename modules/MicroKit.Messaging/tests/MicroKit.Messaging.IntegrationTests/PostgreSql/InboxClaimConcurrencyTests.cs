@@ -3,21 +3,13 @@ using Microsoft.Extensions.Time.Testing;
 namespace MicroKit.Messaging.IntegrationTests.PostgreSql;
 
 /// <summary>
-/// The inbox claim under genuine server-side contention.
+/// The EF inbox claim's <c>Contains</c> filter over <see cref="Guid"/> row ids translates on PostgreSQL, as
+/// one array parameter, server-side.
 /// </summary>
 /// <remarks>
-/// <para>
-/// This suite exists to prove the assumption the claim rests on and that SQLite cannot test:
-/// that under <c>READ COMMITTED</c> — the PostgreSQL default — a blocked <c>UPDATE</c>
-/// re-evaluates its <c>WHERE</c> against the committed row version once the lock is released, so
-/// the eligibility predicate replayed inside the claim rejects the loser correctly. That is what
-/// makes the token claim safe without <c>FOR UPDATE SKIP LOCKED</c>.
-/// </para>
-/// <para>
-/// The claim is an <b>optimistic</b> strategy whose only atomic point is the stamping
-/// <c>UPDATE</c>. Provider-neutral is not the same as correct under every isolation
-/// configuration; that has to be demonstrated, not asserted.
-/// </para>
+/// The claim under genuine contention — disjoint and bounded over a fanned-out queue, one row raced by many
+/// claims — is the store conformance's (#135), run on PostgreSQL by
+/// <c>MicroKit.Messaging.IntegrationTests.Conformance</c>.
 /// </remarks>
 [Collection(PostgreSqlSuite.Name)]
 public sealed class InboxClaimConcurrencyTests(PostgreSqlFixture fixture)
@@ -27,110 +19,6 @@ public sealed class InboxClaimConcurrencyTests(PostgreSqlFixture fixture)
 
     private static readonly string[] Consumers =
         ["HandlerA", "HandlerB", "HandlerC", "HandlerD", "HandlerE"];
-
-    /// <summary>
-    /// Two processors, 100 rows, batchSize 20 — including rows that share a
-    /// <c>MessageId</c> across different <c>ConsumerType</c> values.
-    /// </summary>
-    /// <remarks>
-    /// The last assertion is the one the cross-product bug would have failed: filtering the
-    /// claim UPDATE with two <c>Contains</c> over the compound key matched every combination,
-    /// not the candidate pairs, so 20 candidates spanning 5 consumers could claim up to 100 rows.
-    /// </remarks>
-    [DockerRequiredFact]
-    public async Task ClaimBatchAsync_TwoProcessorsOverAFannedOutQueue_AreDisjointAndBounded()
-    {
-        const int MessageCount = 20;   // x 5 consumers = 100 rows
-        const int ProcessorCount = 2;
-        const int BatchSize = 20;
-
-        await using var schema = await InboxTestDatabase.CreateAsync(fixture.ConnectionString);
-        var seeded = await SeedFannedOutAsync(schema.ConnectionString, MessageCount);
-        seeded.Count.ShouldBe(100);
-
-        var claimSizes = new System.Collections.Concurrent.ConcurrentBag<int>();
-        var claimed = new System.Collections.Concurrent.ConcurrentBag<Guid>();
-
-        var processors = Enumerable.Range(0, ProcessorCount).Select(async _ =>
-        {
-            // Its own DbContext, hence its own connection: the point is genuine server-side
-            // contention, not interleaved calls on one connection.
-            await using var context = InboxTestDatabase.NewContext(schema.ConnectionString);
-            var store = new EfInboxStore<TestMessagingDbContext>(context, new FakeTimeProvider(Now));
-
-            while (true)
-            {
-                var claim = await store.ClaimBatchAsync(BatchSize, Lease, InboxClaimExclusions.None);
-                if (claim.Count == 0)
-                {
-                    return;
-                }
-
-                claimSizes.Add(claim.Count);
-
-                foreach (var message in claim.Messages)
-                {
-                    claimed.Add(message.RowId);
-                }
-
-                // Settle as Processed so the rows leave the eligible set and the loop terminates.
-                await store.ApplyOutcomesAsync(
-                    claim.Token,
-                    claim.Messages
-                        .Select(m => InboxOutcome.Processed(
-                            new InboxMessageKey(m.MessageId, m.ConsumerType)))
-                        .ToList());
-            }
-        });
-
-        await Task.WhenAll(processors);
-
-        var claimedList = claimed.ToList();
-
-        // Count == N catches OVERLAP (a duplicate would push it over).
-        claimedList.Count.ShouldBe(
-            seeded.Count, "zero overlap: no row may be claimed by two processors");
-
-        // Distinct count == N catches LOSS (a dropped row would push it under).
-        claimedList.ToHashSet().Count.ShouldBe(
-            seeded.Count, "zero loss: every row must be claimed exactly once");
-
-        claimedList.ToHashSet().SetEquals(seeded).ShouldBeTrue();
-
-        // The cross-product assertion. Nothing above would have caught it: the run still
-        // terminates and still settles every row.
-        claimSizes.ShouldAllBe(size => size <= BatchSize);
-
-        await using var probe = InboxTestDatabase.NewContext(schema.ConnectionString);
-        (await probe.InboxMessages.CountAsync(m => m.Status == InboxMessageStatus.Processed))
-            .ShouldBe(seeded.Count);
-    }
-
-    [DockerRequiredFact]
-    public async Task ClaimBatchAsync_WhenManyProcessorsRaceOnOneRow_ExactlyOneWins()
-    {
-        const int ProcessorCount = 16;
-
-        await using var schema = await InboxTestDatabase.CreateAsync(fixture.ConnectionString);
-        await SeedFannedOutAsync(schema.ConnectionString, messageCount: 1, consumerCount: 1);
-
-        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var races = Enumerable.Range(0, ProcessorCount).Select(async _ =>
-        {
-            await using var context = InboxTestDatabase.NewContext(schema.ConnectionString);
-            var store = new EfInboxStore<TestMessagingDbContext>(context, new FakeTimeProvider(Now));
-
-            await start.Task;
-            return await store.ClaimBatchAsync(10, Lease, InboxClaimExclusions.None);
-        }).ToList();
-
-        start.SetResult();
-        var claims = await Task.WhenAll(races);
-
-        claims.Count(c => c.Count == 1).ShouldBe(1, "exactly one processor may win the row");
-        claims.Count(c => c.Count == 0).ShouldBe(ProcessorCount - 1);
-    }
 
     /// <summary>
     /// The claim filters on a list of raw <see cref="Guid"/> surrogate keys. Client-side

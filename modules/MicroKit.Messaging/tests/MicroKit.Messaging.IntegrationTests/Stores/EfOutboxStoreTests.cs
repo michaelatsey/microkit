@@ -1,11 +1,14 @@
 using MicroKit.Messaging.Options;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
 namespace MicroKit.Messaging.IntegrationTests.Stores;
 
 /// <summary>
-/// The outbox store contract under SQLite. The claim carries no provider-specific SQL, so the
-/// production code path is exactly what runs here.
+/// What is the EF outbox store's own, under SQLite: its mapping and indexes, the empty claim it returns, and
+/// the order its dead-letter list keeps. The contract every store owes — the claim, its filters, settlement,
+/// the operator's exit, retention — is the store conformance's (#135), run against this store on SQLite and
+/// PostgreSQL by <c>MicroKit.Messaging.IntegrationTests.Conformance</c>.
 /// </summary>
 public sealed class EfOutboxStoreTests
 {
@@ -71,192 +74,9 @@ public sealed class EfOutboxStoreTests
     // IOutboxWriter
     // ---------------------------------------------------------------------------
 
-    [Fact]
-    public Task AddAsync_StagesMessage_NotPersistedUntilSaveChanges()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            await Store(ctx).AddAsync(BuildOutboxMessage());
-
-            await using (var probe = SecondContext(conn))
-            {
-                (await probe.OutboxMessages.CountAsync()).ShouldBe(0);
-            }
-
-            await ctx.SaveChangesAsync();
-
-            await using var after = SecondContext(conn);
-            (await after.OutboxMessages.CountAsync()).ShouldBe(1);
-        });
-
-    /// <summary>
-    /// The columns a message is addressed by survive a write and a read on a real provider.
-    /// </summary>
-    /// <remarks>
-    /// Read back through a SECOND context, so the assertion cannot be satisfied by the change
-    /// tracker still holding the instance that was written — which is what an unmapped property
-    /// would do: <c>Source</c> missing from the configuration produces a green in-memory assertion
-    /// and a null column.
-    /// </remarks>
-    [Fact]
-    public Task AddAsync_RoundTripsTheContractAddressingColumns()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            var message = BuildOutboxMessage(
-                endpoint: null,
-                contractName: "shop.orders.order-placed.v1",
-                source: "/shop/orders",
-                headers: new Dictionary<string, string> { ["x-origin"] = "checkout", ["x-lang"] = "fr" });
-
-            await Store(ctx).AddAsync(message);
-            await ctx.SaveChangesAsync();
-
-            await using var probe = SecondContext(conn);
-            var stored = await probe.OutboxMessages.SingleAsync();
-
-            stored.Endpoint.ShouldBeNull("a contract row is bound for the transport");
-            stored.ContractName.ShouldBe("shop.orders.order-placed.v1");
-            stored.Source.ShouldBe("/shop/orders");
-            stored.Headers.ShouldNotBeNull().ShouldBe(
-                new Dictionary<string, string> { ["x-origin"] = "checkout", ["x-lang"] = "fr" },
-                ignoreOrder: true);
-        });
-
-    /// <summary>
-    /// A notification row stores null in both wire columns, and the schema permits it.
-    /// </summary>
-    /// <remarks>
-    /// Not a trivial mirror of the test above: marking <c>Source</c> or <c>ContractName</c>
-    /// <c>IsRequired()</c> would break every notification write in the module, and this is what
-    /// would catch it.
-    /// </remarks>
-    [Fact]
-    public Task AddAsync_AllowsNullWireColumnsOnNotificationRows()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            await Store(ctx).AddBatchAsync(
-                [BuildOutboxMessage(), BuildOutboxMessage()]);
-            await ctx.SaveChangesAsync();
-
-            await using var probe = SecondContext(conn);
-            var stored = await probe.OutboxMessages.ToListAsync();
-
-            stored.Count.ShouldBe(2);
-            stored.ShouldAllBe(m => m.Source == null);
-            stored.ShouldAllBe(m => m.ContractName == null);
-        });
-
-    [Fact]
-    public Task AddBatchAsync_StagesEveryMessage_InOneSaveChanges()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            await Store(ctx).AddBatchAsync([BuildOutboxMessage(), BuildOutboxMessage(), BuildOutboxMessage()]);
-            await ctx.SaveChangesAsync();
-
-            await using var probe = SecondContext(conn);
-            (await probe.OutboxMessages.CountAsync()).ShouldBe(3);
-        });
-
     // ---------------------------------------------------------------------------
     // ClaimBatchAsync — eligibility
     // ---------------------------------------------------------------------------
-
-    [Fact]
-    public Task ClaimBatchAsync_ReturnsOnlyEligibleMessages()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            var pending = BuildOutboxMessage();
-            ctx.OutboxMessages.AddRange(pending, BuildOutboxMessage(OutboxMessageStatus.Published));
-            await ctx.SaveChangesAsync();
-
-            var claim = await Store(ctx).ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-
-            claim.Count.ShouldBe(1);
-            claim.Messages[0].Id.ShouldBe(pending.Id);
-        });
-
-    [Fact]
-    public Task ClaimBatchAsync_IncludesExpiredLease_RecoveringACrashedProcessor()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            var stale = BuildOutboxMessage(
-                OutboxMessageStatus.Processing,
-                lockedUntilUtc: Now.AddMinutes(-1),
-                claimToken: Guid.NewGuid());
-            ctx.OutboxMessages.Add(stale);
-            await ctx.SaveChangesAsync();
-
-            var claim = await Store(ctx).ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-
-            claim.Count.ShouldBe(1);
-            claim.Messages[0].ClaimToken.ShouldBe(claim.Token, "the new owner's token replaces the dead one");
-        });
-
-    [Fact]
-    public Task ClaimBatchAsync_ExcludesLiveLease()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.Add(BuildOutboxMessage(
-                OutboxMessageStatus.Processing, lockedUntilUtc: Now.AddMinutes(5)));
-            await ctx.SaveChangesAsync();
-
-            (await Store(ctx).ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], [])).Count.ShouldBe(0);
-        });
-
-    [Fact]
-    public Task ClaimBatchAsync_ExcludesMessageWithFutureNextRetryAtUtc()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.Add(BuildOutboxMessage(nextRetryAtUtc: Now.AddMinutes(5)));
-            await ctx.SaveChangesAsync();
-
-            (await Store(ctx).ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], [])).Count.ShouldBe(0);
-        });
-
-    [Fact]
-    public Task ClaimBatchAsync_ExcludesDeadLettered()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.Add(BuildOutboxMessage(OutboxMessageStatus.Failed, deadLettered: true));
-            await ctx.SaveChangesAsync();
-
-            (await Store(ctx).ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], [])).Count.ShouldBe(0);
-        });
 
     [Fact]
     public Task ClaimBatchAsync_WhenNothingEligible_ReturnsEmptyClaim()
@@ -275,79 +95,6 @@ public sealed class EfOutboxStoreTests
     // ---------------------------------------------------------------------------
     // ClaimBatchAsync — stamping and ordering
     // ---------------------------------------------------------------------------
-
-    [Fact]
-    public Task ClaimBatchAsync_StampsStatusLeaseAndTokenOnEveryClaimedRow()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.AddRange(BuildOutboxMessage(), BuildOutboxMessage(), BuildOutboxMessage());
-            await ctx.SaveChangesAsync();
-
-            var claim = await Store(ctx).ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-
-            claim.Count.ShouldBe(3);
-            claim.Token.ShouldNotBe(Guid.Empty);
-
-            await using var probe = SecondContext(conn);
-            var rows = await probe.OutboxMessages.AsNoTracking().ToListAsync();
-
-            rows.ShouldAllBe(m => m.Status == OutboxMessageStatus.Processing);
-            rows.ShouldAllBe(m => m.ClaimToken == claim.Token);
-            rows.ShouldAllBe(m => m.LockedUntilUtc == Now.Add(Lease));
-
-            // The returned instances must agree with what the database now holds — the
-            // uncontended path patches them in memory rather than re-reading.
-            claim.Messages.ShouldAllBe(m => m.Status == OutboxMessageStatus.Processing);
-            claim.Messages.ShouldAllBe(m => m.ClaimToken == claim.Token);
-            claim.Messages.ShouldAllBe(m => m.LockedUntilUtc == Now.Add(Lease));
-        });
-
-    /// <summary>
-    /// The claim takes the oldest rows by <see cref="OutboxMessage.CreatedAtUtc"/> — the staging
-    /// time — and never by <see cref="OutboxMessage.OccurredOnUtc"/>.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The two orders are seeded <b>opposite</b> to each other on purpose. Varying only one leaves
-    /// the other constant, and a constant sort key yields whatever order the database happens to
-    /// return — so the test would pass under both implementations and prove nothing. Reversed, it
-    /// fails outright if the claim ever goes back to the business timestamp.
-    /// </para>
-    /// <para>
-    /// Why it matters: <c>OccurredOnUtc</c> is caller-supplied — on the contract path it is an
-    /// optional parameter of a public method — so ordering on it lets a backdated event jump every
-    /// row ahead of it, indefinitely.
-    /// </para>
-    /// </remarks>
-    [Fact]
-    public Task ClaimBatchAsync_RespectsBatchSize_AndClaimsOldestByCreatedAtUtc()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            var stagedFirst = BuildOutboxMessage(
-                createdAtUtc: Now.AddMinutes(-30), occurredOnUtc: Now.AddMinutes(-10));
-            var stagedSecond = BuildOutboxMessage(
-                createdAtUtc: Now.AddMinutes(-20), occurredOnUtc: Now.AddMinutes(-20));
-            var stagedThird = BuildOutboxMessage(
-                createdAtUtc: Now.AddMinutes(-10), occurredOnUtc: Now.AddMinutes(-30));
-
-            ctx.OutboxMessages.AddRange(stagedThird, stagedFirst, stagedSecond);
-            await ctx.SaveChangesAsync();
-
-            var claim = await Store(ctx).ClaimBatchAsync(2, Lease, OutboxEndpoints.None, [], []);
-
-            claim.Count.ShouldBe(2);
-            claim.Messages.Select(m => m.Id).ShouldBe(
-                [stagedFirst.Id, stagedSecond.Id],
-                "ordered on CreatedAtUtc; on OccurredOnUtc this would be the exact reverse");
-        });
 
     /// <summary>
     /// Operator triage keeps the business timestamp, and the asymmetry with the claim is
@@ -383,592 +130,21 @@ public sealed class EfOutboxStoreTests
                 "ordered on OccurredOnUtc; on CreatedAtUtc this would be the exact reverse");
         });
 
-    [Fact]
-    public Task ClaimBatchAsync_WithMultipleCandidates_SortsIdsWithoutThrowing()
-        => Task.Run(async () =>
-        {
-            // Regression guard: candidate ids are sorted before the stamp so concurrent
-            // processors lock overlapping rows in the same order. MessageId is a positional
-            // record, which derives no ordering — without IComparable<MessageId>, List.Sort
-            // throws for any batch of two or more while passing for zero or one.
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            for (var i = 0; i < 25; i++)
-            {
-                ctx.OutboxMessages.Add(BuildOutboxMessage());
-            }
-
-            await ctx.SaveChangesAsync();
-
-            // Not wrapped in Should.NotThrowAsync: an InvalidOperationException from Sort()
-            // escaping here fails the test just as loudly, and keeps the claim value usable.
-            var claim = await Store(ctx).ClaimBatchAsync(25, Lease, OutboxEndpoints.None, [], []);
-
-            claim.Count.ShouldBe(25);
-        });
-
-    [Fact]
-    public Task ClaimBatchAsync_TwoProcessors_ShareNoMessageAndLoseNone()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            for (var i = 0; i < 10; i++)
-            {
-                ctx.OutboxMessages.Add(BuildOutboxMessage());
-            }
-
-            await ctx.SaveChangesAsync();
-
-            await using var ctxB = SecondContext(conn);
-
-            var claimA = await Store(ctx).ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-            var claimB = await Store(ctxB).ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-
-            var idsA = claimA.Messages.Select(m => m.Id).ToHashSet();
-            var idsB = claimB.Messages.Select(m => m.Id).ToHashSet();
-
-            idsA.Overlaps(idsB).ShouldBeFalse("two processors must never both win the same row");
-            (idsA.Count + idsB.Count).ShouldBe(10, "and between them they must lose none");
-            claimA.Token.ShouldNotBe(claimB.Token);
-        });
-
     // ---------------------------------------------------------------------------
     // ApplyOutcomesAsync — dispositions
     // ---------------------------------------------------------------------------
-
-    [Fact]
-    public Task ApplyOutcomesAsync_Published_SetsTerminalStateAndClearsTheLease()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.Add(BuildOutboxMessage());
-            await ctx.SaveChangesAsync();
-
-            var store = Store(ctx);
-            var claim = await store.ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-            var written = await store.ApplyOutcomesAsync(
-                claim.Token, [OutboxOutcome.Published(claim.Messages[0].Id)]);
-
-            written.ShouldBe(1);
-
-            await using var probe = SecondContext(conn);
-            var row = await probe.OutboxMessages.AsNoTracking().SingleAsync();
-            row.Status.ShouldBe(OutboxMessageStatus.Published);
-            row.ProcessedAtUtc.ShouldBe(Now);
-            row.LockedUntilUtc.ShouldBeNull();
-            row.ClaimToken.ShouldBeNull();
-        });
-
-    [Fact]
-    public Task ApplyOutcomesAsync_Released_ReturnsToPendingWithoutConsumingRetries()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.Add(BuildOutboxMessage());
-            await ctx.SaveChangesAsync();
-
-            var store = Store(ctx);
-            var claim = await store.ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-            await store.ApplyOutcomesAsync(claim.Token, [OutboxOutcome.Released(claim.Messages[0].Id)]);
-
-            await using var probe = SecondContext(conn);
-            var row = await probe.OutboxMessages.AsNoTracking().SingleAsync();
-            row.Status.ShouldBe(OutboxMessageStatus.Pending);
-            row.RetryCount.ShouldBe(0, "a released message never reached the transport");
-            row.NextRetryAtUtc.ShouldBeNull("and must be immediately eligible again");
-            row.LockedUntilUtc.ShouldBeNull();
-            row.ClaimToken.ShouldBeNull();
-        });
-
-    [Theory]
-    [InlineData(OutboxEndpoints.Transport)]
-    [InlineData(OutboxEndpoints.Local)]
-    [InlineData(OutboxEndpoints.Transport | OutboxEndpoints.Local)]
-    public Task ClaimBatchAsync_LeavesOutTheExcludedEndpointsRows_AndNeverAnUnroutableOne(OutboxEndpoints excluded)
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            OutboxMessage Row(string? endpoint, int order)
-            {
-                var row = BuildOutboxMessage(createdAtUtc: Now.AddSeconds(order - 10));
-                row.Endpoint = endpoint;
-                return row;
-            }
-
-            var transport = Row(null, 0);
-            var local = Row(OutboxMessage.LocalEndpoint, 1);
-            var unroutable = Row("rabbitmq", 2);
-            var unroutableBelow = Row("kafka", 3);   // sorts below "local": the other range
-            ctx.OutboxMessages.AddRange(transport, local, unroutable, unroutableBelow);
-            await ctx.SaveChangesAsync();
-
-            var claimed = (await Store(ctx).ClaimBatchAsync(10, Lease, excluded, [], [])).Messages.Select(m => m.Id).ToList();
-
-            claimed.Contains(transport.Id).ShouldBe((excluded & OutboxEndpoints.Transport) == 0);
-            claimed.Contains(local.Id).ShouldBe((excluded & OutboxEndpoints.Local) == 0);
-            claimed.ShouldContain(unroutable.Id, "the processor dead-letters it; no filter hides it");
-            claimed.ShouldContain(unroutableBelow.Id, "on either side of 'local'");
-        });
-
-    [Fact]
-    public Task ClaimBatchAsync_LeavesOutTheExcludedTenantsRowsOfEachEndpoint_AndNeverARowWithNoTenant()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            var order = 0;
-            OutboxMessage Row(string? endpoint, string? tenant)
-            {
-                var row = BuildOutboxMessage(tenantId: tenant, createdAtUtc: Now.AddSeconds(++order - 10));
-                row.Endpoint = endpoint;
-                return row;
-            }
-
-            var transportA = Row(null, "A");
-            var transportB = Row(null, "B");
-            var transportNone = Row(null, null);
-            var localA = Row(OutboxMessage.LocalEndpoint, "A");
-            var localNone = Row(OutboxMessage.LocalEndpoint, null);
-            ctx.OutboxMessages.AddRange(transportA, transportB, transportNone, localA, localNone);
-            await ctx.SaveChangesAsync();
-
-            var claimed = (await Store(ctx).ClaimBatchAsync(10, Lease, OutboxEndpoints.None, ["A", "C"], []))
-                .Messages.Select(m => m.Id).ToList();
-
-            claimed.ShouldBe([transportB.Id, transportNone.Id, localA.Id, localNone.Id],
-                "A's transport row only: its local row and the rows with no tenant are claimed");
-        });
-
-    [Fact]
-    public Task ApplyOutcomesAsync_Deferred_KeepsTheRetryCountAndTheError_AndSetsEachNextAttempt()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            // Seeded with a count and an error of their own: a deferral must keep both (#188).
-            for (var i = 0; i < 3; i++)
-            {
-                var seeded = BuildOutboxMessage(createdAtUtc: Now.AddSeconds(-10 + i));
-                seeded.RetryCount = 2;
-                seeded.ErrorMessage = "schema registry timeout";
-                ctx.OutboxMessages.Add(seeded);
-            }
-
-            await ctx.SaveChangesAsync();
-
-            var store = Store(ctx);
-            var claim = await store.ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-            var transportUntil = Now.AddSeconds(5);
-            var localUntil = Now.AddSeconds(10);
-            var written = await store.ApplyOutcomesAsync(claim.Token,
-            [
-                OutboxOutcome.Deferred(claim.Messages[0].Id, transportUntil),
-                OutboxOutcome.Deferred(claim.Messages[1].Id, transportUntil),
-                OutboxOutcome.Deferred(claim.Messages[2].Id, localUntil),
-            ]);
-
-            written.ShouldBe(3);
-            await using var probe = SecondContext(conn);
-            var rows = await probe.OutboxMessages.AsNoTracking().ToDictionaryAsync(m => m.Id);
-            rows.Values.ShouldAllBe(r => r.Status == OutboxMessageStatus.Pending && r.LockedUntilUtc == null && r.ClaimToken == null);
-            rows.Values.ShouldAllBe(r => r.RetryCount == 2, "no attempt was made");
-            rows.Values.ShouldAllBe(r => r.ErrorMessage == "schema registry timeout", "the last real error survives");
-            rows[claim.Messages[0].Id].NextRetryAtUtc.ShouldBe(transportUntil);
-            rows[claim.Messages[1].Id].NextRetryAtUtc.ShouldBe(transportUntil);
-            rows[claim.Messages[2].Id].NextRetryAtUtc.ShouldBe(localUntil, "each next attempt is its own");
-            (await store.ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], [])).Messages.ShouldBeEmpty("a deferred row is not claimable before its next attempt");
-        });
-
-    [Fact]
-    public Task ApplyOutcomesAsync_DeferredWithNoNextAttempt_IsSettledEligibleAtOnce_NeverLeftClaimed()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.Add(BuildOutboxMessage());
-            await ctx.SaveChangesAsync();
-
-            var store = Store(ctx);
-            var claim = await store.ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-            var id = claim.Messages[0].Id;
-            var written = await store.ApplyOutcomesAsync(
-                claim.Token, [new OutboxOutcome(id, OutboxOutcomeKind.Deferred, 0, null, null)]);
-
-            written.ShouldBe(1);
-            await using var probe = SecondContext(conn);
-            var row = await probe.OutboxMessages.AsNoTracking().SingleAsync();
-            row.Status.ShouldBe(OutboxMessageStatus.Pending);
-            row.ClaimToken.ShouldBeNull("never left claimed until its lease expires");
-            row.NextRetryAtUtc.ShouldBeNull();
-        });
-
-    [Fact]
-    public Task ApplyOutcomesAsync_Retry_PersistsRetryCountAndNextAttempt()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.Add(BuildOutboxMessage());
-            await ctx.SaveChangesAsync();
-
-            var store = Store(ctx);
-            var claim = await store.ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-            var nextAttempt = Now.AddSeconds(4);
-
-            await store.ApplyOutcomesAsync(
-                claim.Token,
-                [OutboxOutcome.Retry(claim.Messages[0].Id, 1, nextAttempt, "transient error")]);
-
-            await using var probe = SecondContext(conn);
-            var row = await probe.OutboxMessages.AsNoTracking().SingleAsync();
-            row.Status.ShouldBe(OutboxMessageStatus.Pending);
-            row.RetryCount.ShouldBe(1);
-            row.NextRetryAtUtc.ShouldBe(nextAttempt);
-            row.ErrorMessage.ShouldBe("transient error");
-            row.LockedUntilUtc.ShouldBeNull();
-            row.ClaimToken.ShouldBeNull();
-        });
-
-    [Fact]
-    public Task ApplyOutcomesAsync_DeadLetter_SetsFailedAndDeadLettered()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.Add(BuildOutboxMessage());
-            await ctx.SaveChangesAsync();
-
-            var store = Store(ctx);
-            var claim = await store.ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-
-            await store.ApplyOutcomesAsync(
-                claim.Token, [OutboxOutcome.DeadLetter(claim.Messages[0].Id, 5, "max retries exceeded")]);
-
-            await using var probe = SecondContext(conn);
-            var row = await probe.OutboxMessages.AsNoTracking().SingleAsync();
-            row.Status.ShouldBe(OutboxMessageStatus.Failed);
-            row.DeadLettered.ShouldBeTrue();
-            row.RetryCount.ShouldBe(5);
-            row.ProcessedAtUtc.ShouldBe(Now);
-            row.ErrorMessage.ShouldBe("max retries exceeded");
-            row.ClaimToken.ShouldBeNull();
-        });
-
-    [Fact]
-    public Task ApplyOutcomesAsync_MixedDispositions_SettlesEveryOneInOneCall()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.AddRange(
-                BuildOutboxMessage(occurredOnUtc: Now.AddMinutes(-4)),
-                BuildOutboxMessage(occurredOnUtc: Now.AddMinutes(-3)),
-                BuildOutboxMessage(occurredOnUtc: Now.AddMinutes(-2)),
-                BuildOutboxMessage(occurredOnUtc: Now.AddMinutes(-1)));
-            await ctx.SaveChangesAsync();
-
-            var store = Store(ctx);
-            var claim = await store.ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-            var ids = claim.Messages.Select(m => m.Id).ToList();
-
-            var written = await store.ApplyOutcomesAsync(claim.Token,
-            [
-                OutboxOutcome.Published(ids[0]),
-                OutboxOutcome.Retry(ids[1], 2, Now.AddSeconds(4), "boom"),
-                OutboxOutcome.DeadLetter(ids[2], 5, "poison"),
-                OutboxOutcome.Released(ids[3]),
-            ]);
-
-            written.ShouldBe(4);
-
-            await using var probe = SecondContext(conn);
-            var rows = await probe.OutboxMessages.AsNoTracking().ToDictionaryAsync(m => m.Id);
-            rows[ids[0]].Status.ShouldBe(OutboxMessageStatus.Published);
-            rows[ids[1]].Status.ShouldBe(OutboxMessageStatus.Pending);
-            rows[ids[1]].RetryCount.ShouldBe(2);
-            rows[ids[2]].DeadLettered.ShouldBeTrue();
-            rows[ids[3]].Status.ShouldBe(OutboxMessageStatus.Pending);
-            rows[ids[3]].RetryCount.ShouldBe(0);
-        });
 
     // ---------------------------------------------------------------------------
     // The token guard — defect #1
     // ---------------------------------------------------------------------------
 
-    [Fact]
-    public Task ApplyOutcomesAsync_WithStaleToken_WritesNothing()
-        => Task.Run(async () =>
-        {
-            // A processor whose lease expired mid-dispatch must not overwrite the processor
-            // that legitimately re-claimed its message. Filtering on the id alone let it.
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.Add(BuildOutboxMessage());
-            await ctx.SaveChangesAsync();
-
-            var storeA = Store(ctx);
-            var staleClaim = await storeA.ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-            var messageId = staleClaim.Messages[0].Id;
-
-            // The lease expires and processor B takes the message over.
-            await using var ctxB = SecondContext(conn);
-            var storeB = Store(ctxB, Now.Add(Lease).AddMinutes(1));
-            var freshClaim = await storeB.ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-            freshClaim.Count.ShouldBe(1, "the expired lease must be re-claimable");
-            freshClaim.Token.ShouldNotBe(staleClaim.Token);
-
-            // Processor A now finishes and tries to settle under its dead token.
-            var written = await storeA.ApplyOutcomesAsync(
-                staleClaim.Token, [OutboxOutcome.Published(messageId)]);
-
-            written.ShouldBe(0, "a lost lease must yield zero rows, not a silent overwrite");
-
-            await using var probe = SecondContext(conn);
-            var row = await probe.OutboxMessages.AsNoTracking().SingleAsync();
-            row.Status.ShouldBe(OutboxMessageStatus.Processing, "processor B still owns it");
-            row.ClaimToken.ShouldBe(freshClaim.Token);
-        });
-
-    [Fact]
-    public Task ApplyOutcomesAsync_WithStaleToken_RejectsFailureWritesToo()
-        => Task.Run(async () =>
-        {
-            // Retry and DeadLetter are per-message statements; they carry the same guard.
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.Add(BuildOutboxMessage());
-            await ctx.SaveChangesAsync();
-
-            var storeA = Store(ctx);
-            var staleClaim = await storeA.ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-            var messageId = staleClaim.Messages[0].Id;
-
-            await using var ctxB = SecondContext(conn);
-            await Store(ctxB, Now.Add(Lease).AddMinutes(1)).ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-
-            var written = await storeA.ApplyOutcomesAsync(staleClaim.Token,
-            [
-                OutboxOutcome.Retry(messageId, 9, Now.AddHours(1), "stale retry"),
-            ]);
-
-            written.ShouldBe(0);
-
-            await using var probe = SecondContext(conn);
-            var row = await probe.OutboxMessages.AsNoTracking().SingleAsync();
-            row.RetryCount.ShouldBe(0, "the stale processor must not bump another owner's retry count");
-            row.ErrorMessage.ShouldBeNull();
-        });
-
-    [Fact]
-    public Task ApplyOutcomesAsync_ReportsPartialSettlementViaRowCount()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.AddRange(BuildOutboxMessage(), BuildOutboxMessage());
-            await ctx.SaveChangesAsync();
-
-            var store = Store(ctx);
-            var claim = await store.ClaimBatchAsync(10, Lease, OutboxEndpoints.None, [], []);
-            var ids = claim.Messages.Select(m => m.Id).ToList();
-
-            // One of the two is stolen back before settlement.
-            await using var ctxB = SecondContext(conn);
-            await ctxB.OutboxMessages
-                .Where(m => m.Id == ids[0])
-                .ExecuteUpdateAsync(s => s.SetProperty(m => m.ClaimToken, (Guid?)null));
-
-            var written = await store.ApplyOutcomesAsync(
-                claim.Token, [OutboxOutcome.Published(ids[0]), OutboxOutcome.Published(ids[1])]);
-
-            written.ShouldBe(1, "zero rows must be distinguishable from success");
-        });
-
     // ---------------------------------------------------------------------------
     // IOutboxAdminStore
     // ---------------------------------------------------------------------------
 
-    [Fact]
-    public Task GetDeadLetteredAsync_WithNullTenant_ReturnsEveryTenantIncludingNullTenantRows()
-        => Task.Run(async () =>
-        {
-            // Defect #3: the old signature took a non-nullable string, so single-tenant
-            // deployments — where every row has a null TenantId — matched nothing at all.
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.AddRange(
-                BuildOutboxMessage(OutboxMessageStatus.Failed, deadLettered: true, tenantId: "tenant-a"),
-                BuildOutboxMessage(OutboxMessageStatus.Failed, deadLettered: true, tenantId: null),
-                BuildOutboxMessage());
-            await ctx.SaveChangesAsync();
-
-            var result = await Store(ctx).GetDeadLetteredAsync(10);
-
-            result.Count.ShouldBe(2);
-        });
-
-    [Fact]
-    public Task GetDeadLetteredAsync_WithTenantFilter_NarrowsToThatTenant()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.AddRange(
-                BuildOutboxMessage(OutboxMessageStatus.Failed, deadLettered: true, tenantId: "tenant-a"),
-                BuildOutboxMessage(OutboxMessageStatus.Failed, deadLettered: true, tenantId: "tenant-b"));
-            await ctx.SaveChangesAsync();
-
-            var result = await Store(ctx).GetDeadLetteredAsync(10, "tenant-a");
-
-            result.Count.ShouldBe(1);
-            result[0].TenantId.ShouldBe("tenant-a");
-        });
-
-    [Fact]
-    public Task RequeueAsync_WhenDeadLettered_ResetsToPendingAndReturnsTrue()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            var dl = BuildOutboxMessage(OutboxMessageStatus.Failed, deadLettered: true);
-            dl.RetryCount = 5;
-            dl.ErrorMessage = "poison";
-            ctx.OutboxMessages.Add(dl);
-            await ctx.SaveChangesAsync();
-
-            (await Store(ctx).RequeueAsync(dl.Id)).ShouldBeTrue();
-
-            await using var probe = SecondContext(conn);
-            var row = await probe.OutboxMessages.AsNoTracking().SingleAsync();
-            row.Status.ShouldBe(OutboxMessageStatus.Pending);
-            row.DeadLettered.ShouldBeFalse();
-            row.RetryCount.ShouldBe(0);
-            row.NextRetryAtUtc.ShouldBeNull();
-            row.ErrorMessage.ShouldBeNull();
-            row.ClaimToken.ShouldBeNull();
-        });
-
-    [Fact]
-    public Task RequeueAsync_WhenNotDeadLettered_ReturnsFalse()
-        => Task.Run(async () =>
-        {
-            // Silent success is forbidden: the caller must be able to see that nothing matched.
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            var pending = BuildOutboxMessage();
-            ctx.OutboxMessages.Add(pending);
-            await ctx.SaveChangesAsync();
-
-            (await Store(ctx).RequeueAsync(pending.Id)).ShouldBeFalse();
-        });
-
     // ---------------------------------------------------------------------------
     // IOutboxRetentionStore
     // ---------------------------------------------------------------------------
-
-    [Fact]
-    public Task DeleteProcessedAsync_WithNullTenant_ReachesNullTenantRows()
-        => Task.Run(async () =>
-        {
-            // Defect #3 again, and the reason the outbox grew without bound in single-tenant
-            // deployments: every row had a null tenant, so nothing was ever deleted.
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.AddRange(
-                BuildOutboxMessage(OutboxMessageStatus.Published, tenantId: null, processedAtUtc: Now.AddDays(-30)),
-                BuildOutboxMessage(OutboxMessageStatus.Published, tenantId: "tenant-a", processedAtUtc: Now.AddDays(-30)),
-                BuildOutboxMessage(OutboxMessageStatus.Published, tenantId: null, processedAtUtc: Now.AddDays(-1)),
-                BuildOutboxMessage(tenantId: null));
-            await ctx.SaveChangesAsync();
-
-            var deleted = await Store(ctx).DeleteProcessedAsync(Now.AddDays(-7));
-
-            deleted.ShouldBe(2, "both old published rows, whatever their tenant");
-
-            await using var probe = SecondContext(conn);
-            (await probe.OutboxMessages.CountAsync()).ShouldBe(2);
-        });
-
-    /// <summary>
-    /// A published contract row is purged by age like any other row: nothing holds it back once
-    /// the replay key is gone (#188).
-    /// </summary>
-    [Fact]
-    public Task DeleteProcessedAsync_PurgesAPublishedContractRowByAge()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.Add(BuildOutboxMessage(
-                status: OutboxMessageStatus.Published,
-                processedAtUtc: Now.AddDays(-30),
-                endpoint: null,
-                contractName: "saasbtp.safety.constat-recorded.v1",
-                source: "/saasbtp/safety"));
-            await ctx.SaveChangesAsync();
-
-            (await Store(ctx).DeleteProcessedAsync(Now.AddDays(-7))).ShouldBe(1);
-        });
-
-    [Fact]
-    public Task DeleteProcessedAsync_NeverDeletesUnpublishedRows()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.AddRange(
-                BuildOutboxMessage(processedAtUtc: Now.AddDays(-30)),
-                BuildOutboxMessage(OutboxMessageStatus.Failed, deadLettered: true, processedAtUtc: Now.AddDays(-30)));
-            await ctx.SaveChangesAsync();
-
-            (await Store(ctx).DeleteProcessedAsync(Now.AddDays(-7))).ShouldBe(0);
-        });
 
     /// <summary>
     /// <c>OutboxProcessorOptions.MaxErrorMessageLength</c> documents itself as fitting the
@@ -1109,7 +285,62 @@ public sealed class EfOutboxStoreTests
     }
 
     /// <summary>
-    /// A converter that maps but does not round-trip passes every metadata assertion above.
+    /// The end of an attempt's scope reports an unsaved row (4000) through a logging provider that throws, and the
+    /// disposal still does not throw: an exception there would replace the handler's own as the attempt's outcome.
+    /// </summary>
+    [Fact]
+    public Task Dispose_WhenTheLoggingProviderThrows_DoesNotThrow()
+        => Task.Run(async () =>
+        {
+            var (conn, ctx) = CreateIsolatedDb();
+            await using var _ = conn;
+            await using var __ = ctx;
+            var logger = new ThrowingStoreLogger();
+            var store = new EfOutboxStore<TestMessagingDbContext>(ctx, new FakeTimeProvider(Now), logger);
+            await store.AddAsync(BuildOutboxMessage());
+
+            Should.NotThrow(store.Dispose);
+            logger.Thrown.ShouldBe(1, "the control: the unsaved row was reported, and the provider threw");
+        });
+
+    /// <summary>
+    /// The other end-of-scope report: a row discarded with the tracker (4001), through the same throwing provider —
+    /// a handler that published and then threw — and the disposal still does not throw.
+    /// </summary>
+    [Fact]
+    public Task Dispose_WhenTheLoggingProviderThrowsReportingADiscardedRow_DoesNotThrow()
+        => Task.Run(async () =>
+        {
+            var (conn, ctx) = CreateIsolatedDb();
+            await using var _ = conn;
+            await using var __ = ctx;
+            var logger = new ThrowingStoreLogger();
+            var store = new EfOutboxStore<TestMessagingDbContext>(ctx, new FakeTimeProvider(Now), logger);
+            await store.AddAsync(BuildOutboxMessage());
+            ctx.ChangeTracker.Clear();
+
+            Should.NotThrow(store.Dispose);
+            logger.Thrown.ShouldBe(1, "the control: the discarded row was reported, and the provider threw");
+        });
+
+    private sealed class ThrowingStoreLogger : ILogger<EfOutboxStore<TestMessagingDbContext>>
+    {
+        public int Thrown { get; private set; }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            Thrown++;
+            throw new InvalidOperationException("the logging provider is down");
+        }
+    }
+
+    /// <summary>
+    /// A converter that maps but does not round-trip passes every metadata assertion above. Kept beside the
+    /// store conformance, which reads null and empty headers alike: a local row's null headers read back null.
     /// </summary>
     [Fact]
     public Task BothEndpoints_RoundTripThroughTheDatabase()
@@ -1155,23 +386,5 @@ public sealed class EfOutboxStoreTests
         entity.GetIndexes().Where(i => i.IsUnique).ShouldBeEmpty();
         entity.FindProperty("OriginMessageId").ShouldBeNull("the replay column is removed");
     }
-
-    [Fact]
-    public Task TwoContractRowsOfOneContract_Coexist()
-        => Task.Run(async () =>
-        {
-            var (conn, ctx) = CreateIsolatedDb();
-            await using var _ = conn;
-            await using var __ = ctx;
-
-            ctx.OutboxMessages.Add(BuildOutboxMessage(
-                endpoint: null, contractName: "shop.order-placed.v1", source: "/shop"));
-            ctx.OutboxMessages.Add(BuildOutboxMessage(
-                endpoint: null, contractName: "shop.order-placed.v1", source: "/shop"));
-
-            await ctx.SaveChangesAsync();
-
-            (await ctx.OutboxMessages.AsNoTracking().CountAsync()).ShouldBe(2);
-        });
 
 }

@@ -412,6 +412,18 @@ drain.
   is cancelled, or an `ObjectDisposedException` while it is cancelled or naming `IServiceProvider`,
   stops the delivery with `Unsettled`, never classified, never counted. One raised by a handler's
   own object while the host runs is an ordinary failure.
+- **Logging cannot throw** (#135): the pipeline, and `StoreInstanceRegistry` whose mapping it consults, log
+  through `NonThrowingLogger`, which swallows a logging provider's fault — a log is never a message's outcome —
+  so `DeliverAsync` and `IEnvelopeReceiver.ReceiveAsync` never throw because a logger did. `EfOutboxStore`'s
+  end-of-scope report (4000, 4001), which runs as an attempt's scope ends, swallows its logger's fault too, so
+  it never replaces the handler's exception (`EfOutboxStoreTests.Dispose_WhenTheLoggingProviderThrows_DoesNotThrow`);
+  so does `EfInboxStore`'s disposal of the attempt's transaction, which EF Core logs on its transaction category,
+  and it logs nothing of its own (`InboxDisposalLoggingTests`:
+  a permanent failure stays dead-lettered, a stopped retry released uncounted, a log after the commit leaves the
+  row `Processed` once). A log EF Core writes before the commit fails the attempt like any fault of its operation.
+  In `InMemoryTransportWorker` and `LocalQueueWorker`, a fault that still escapes the delivery while the host is
+  stopping is `Unsettled` (requeued) and reported (3013), whatever its type; while the host runs it is
+  permanent, as before. `ReceivePathLoggingTests` pins both.
 
 ### `IInboxGuardStore` — the contract a store implements
 

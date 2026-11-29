@@ -80,10 +80,8 @@ MicroKit.Messaging.Abstractions
 MicroKit.Messaging
 MicroKit.Messaging.EntityFrameworkCore
 MicroKit.Messaging.MediatR
+MicroKit.Messaging.Testing
 ```
-
-> `MicroKit.Messaging.Testing` is **not** in this list: the project does not exist yet
-> (L0 finding #19). Add it here when it is built, not before.
 
 No broker provider project exists in the module yet.
 

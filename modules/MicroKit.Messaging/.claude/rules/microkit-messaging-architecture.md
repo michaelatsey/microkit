@@ -18,6 +18,7 @@ file.
 | `MicroKit.Messaging` (Core) | The bus, the receive pipeline and its inbox guard, the in-memory transport, the store engine, the local endpoint, composition and its start validation, the store SPI's registration (`AddMessageStore`, `MessageStoreBuilder`, `MessagingIntegrationExtensions`) | composition only: `MessagingBuilder`, `ServiceCollectionExtensions`, `MessagingDiagnostics`, `InMemoryBroker`, the options, the SPI registration types. Everything else is `internal` |
 | `MicroKit.Messaging.EntityFrameworkCore` | The EF Core store: `UseEntityFrameworkOutbox<TContext>()`, `EntityFrameworkOutbox.KeyOf<TContext>()`, `ApplyMessagingConfiguration()`, the two entity configurations. `EfOutboxStore`, `EfInboxStore` are internal | composition and model |
 | `MicroKit.Messaging.MediatR` | `UseMediatRDomainEvents()`: MicroKit.MediatR domain events on the bus as local messages | one extension method |
+| `MicroKit.Messaging.Testing` | The conformance suites a provider runs (#135, ADR-MSG-024): `MessageStoreConformance`, `MessageTransportConformance`, their fixtures, contexts and capabilities, `ConformanceScenario<TFixture>`, `ConformanceException`. Framework-neutral: no test framework, assertion or mocking library, no EF Core | the suites and what a fixture implements; the scenarios' helpers are internal |
 
 The surface is pinned name by name by `PublicSurfaceTests`; widening it is a deliberate edit there.
 No broker transport ships: a provider package supplies an `IMessageTransport` and drives a consume

@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>MicroKit.Messaging.IntegrationTests.Conformance</AssemblyName>
+    <RootNamespace>MicroKit.Messaging.IntegrationTests.Conformance</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <NoWarn>CS1591;CA1707;IL2026;IL2091</NoWarn>
+  </PropertyGroup>
+
+  <!-- The EF Core store run through the store conformance (#135) as any provider would run it: the public
+       API alone. No module assembly grants this project InternalsVisibleTo (ArchitectureTests pins it). -->
+  <ItemGroup>
+    <ProjectReference Include="../../src/MicroKit.Messaging.Abstractions/MicroKit.Messaging.Abstractions.csproj" />
+    <ProjectReference Include="../../src/MicroKit.Messaging/MicroKit.Messaging.csproj" />
+    <ProjectReference Include="../../src/MicroKit.Messaging.EntityFrameworkCore/MicroKit.Messaging.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="../../src/MicroKit.Messaging.Testing/MicroKit.Messaging.Testing.csproj" />
+  </ItemGroup>
+
+  <!-- The PostgreSQL container and its Docker gate, shared with the integration suite rather than copied. -->
+  <ItemGroup>
+    <Compile Include="../MicroKit.Messaging.IntegrationTests/PostgreSql/PostgreSqlFixture.cs" Link="PostgreSql/PostgreSqlFixture.cs" />
+    <Compile Include="../MicroKit.Messaging.IntegrationTests/PostgreSql/DockerRequiredFactAttribute.cs" Link="PostgreSql/DockerRequiredFactAttribute.cs" />
+  </ItemGroup>
+
+  <!-- diagnosticMessages: the PostgreSQL fixture reports how many attempts the host needed to reach the server. -->
+  <ItemGroup>
+    <None Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- SQLitePCLRaw.lib.e_sqlite3 2.1.11 has a known vulnerability (GHSA-2m69-gcr7-jv3q): a transitive
+       test-only dependency of Microsoft.EntityFrameworkCore.Sqlite, as in MicroKit.Messaging.IntegrationTests. -->
+  <ItemGroup>
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-2m69-gcr7-jv3q" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="Shouldly" />
+    <PackageReference Include="coverlet.collector">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+  </ItemGroup>
+</Project>

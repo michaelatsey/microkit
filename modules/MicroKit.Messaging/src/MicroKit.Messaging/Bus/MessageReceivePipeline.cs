@@ -84,6 +84,10 @@ internal sealed class MessageReceivePipeline(
     ILogger<MessageReceivePipeline> logger,
     StoreInstanceRegistry? instances = null)
 {
+    // Every log call of the pipeline goes through this logger, which cannot throw (#135): a logging fault is
+    // never the message's outcome. It shadows the constructor parameter in every member.
+    private readonly ILogger logger = NonThrowingLogger.Over(logger);
+
     /// <summary>Delivers one envelope to every handler of its contract.</summary>
     /// <param name="envelope">The envelope.</param>
     /// <param name="ct">The host's token; its cancellation means shutdown.</param>
